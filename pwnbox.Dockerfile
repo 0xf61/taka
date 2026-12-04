@@ -25,7 +25,6 @@ RUN apt-get update && \
 
 RUN go install github.com/bitquark/shortscan/cmd/shortscan@v0.9.2 && \
     go install github.com/ropnop/kerbrute@latest && \
-    go install github.com/0xf61/iz@latest && \
     go install github.com/tomnomnom/waybackurls@latest && \
     go install github.com/tomnomnom/httprobe@latest && \
     go install github.com/tomnomnom/assetfinder@latest && \
@@ -80,7 +79,8 @@ ENV TZ=UTC
 # are installed at all (~1 GB lighter than RDP+XFCE).
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
-    kali-linux-core
+    kali-linux-core && \
+    apt-get clean && rm -rf /var/lib/apt/lists/*
 
 # Security tooling + dev/CLI. No compilers or -dev headers: everything that
 # needed them was built in the tools stage.
@@ -129,6 +129,7 @@ RUN apt-get update && \
     libxfont2 \
     matchbox-window-manager \
     metasploit-framework \
+    microsocks \
     mitm6 \
     neovim \
     net-tools \
@@ -174,16 +175,17 @@ RUN mkdir -p /etc/apt/keyrings && \
     apt-get install -y --no-install-recommends gh && \
     rm -rf /var/cache/apt /var/lib/apt/lists/*
 
-# Netbird (its install.sh runs its own apt; || true can never mask a failure above)
-RUN curl -fsSL https://pkgs.netbird.io/install.sh | sh || true
+# Netbird (its install.sh runs its own apt-get update, so clean lists after)
+RUN curl -fsSL https://pkgs.netbird.io/install.sh | sh && \
+    apt-get clean && rm -rf /var/lib/apt/lists/*
 
 RUN useradd -m -s /usr/bin/fish -G sudo pwnbox && \
     echo "pwnbox:pwnbox" | chpasswd && \
     echo "pwnbox ALL=(ALL) NOPASSWD: ALL" >> /etc/sudoers
 
 RUN git clone --depth 1 https://github.com/1ndianl33t/Gf-Patterns /tmp/gfpatterns && \
-    mkdir -p /home/pwnbox/.gf && \
-    find /tmp/gfpatterns -maxdepth 1 -name '*.json' -exec cp {} /home/pwnbox/.gf/ \; && \
+    mkdir -p /home/pwnbox/.gf /root/.gf && \
+    find /tmp/gfpatterns -maxdepth 1 -name '*.json' -exec cp {} /home/pwnbox/.gf/ \; -exec cp {} /root/.gf/ \; && \
     rm -rf /tmp/gfpatterns && \
     chown -R pwnbox:pwnbox /home/pwnbox/.gf
 
@@ -194,7 +196,6 @@ RUN git clone --depth 1 https://github.com/six2dez/OneListForAll /usr/share/onel
 # Must come after useradd or --chown=pwnbox can't resolve and .local ends up root-owned.
 COPY --from=tools /root/go/bin/shortscan /usr/local/bin/shortscan
 COPY --from=tools /root/go/bin/kerbrute /usr/local/bin/kerbrute
-COPY --from=tools /root/go/bin/iz /usr/local/bin/iz
 COPY --from=tools /root/go/bin/waybackurls /usr/local/bin/waybackurls
 COPY --from=tools /root/go/bin/httprobe /usr/local/bin/httprobe
 COPY --from=tools /root/go/bin/assetfinder /usr/local/bin/assetfinder
@@ -204,6 +205,16 @@ COPY --from=tools /root/go/bin/gf /usr/local/bin/gf
 COPY --from=tools /root/go/bin/gau /usr/local/bin/gau
 COPY --from=tools /root/go/bin/unew /usr/local/bin/unew
 COPY --from=tools --chown=pwnbox:pwnbox /home/pwnbox/.local /home/pwnbox/.local
+
+# Prebuilt release binary so main.version is embedded via ldflags (CalVer tags
+# like v2026.12.03 are not valid Go SemVer, so `go install @latest` falls back
+# to a v0.0.0-... pseudo-version).
+ARG TARGETARCH
+RUN curl -fsSL -o /tmp/iz "https://github.com/0xf61/iz/releases/latest/download/iz-linux-${TARGETARCH}" && \
+    curl -fsSL -o /tmp/iz.sha256 "https://github.com/0xf61/iz/releases/latest/download/checksums.txt" && \
+    (cd /tmp && grep "  iz-linux-${TARGETARCH}\$" iz.sha256 | sed "s/iz-linux-${TARGETARCH}/iz/" | sha256sum -c -) && \
+    install -m 0755 /tmp/iz /usr/local/bin/iz && \
+    rm -f /tmp/iz /tmp/iz.sha256
 
 RUN echo "fish_add_path -g /home/pwnbox/.local/bin" >> /etc/fish/config.fish
 ENV PATH="/home/pwnbox/.local/bin:${PATH}"
@@ -234,7 +245,7 @@ RUN ln -sf /usr/local/lib/tuxee/tuxee /usr/local/bin/tuxee && \
     mkdir -p /var/lib/tuxee && chmod 0700 /var/lib/tuxee
 
 EXPOSE 1337
-VOLUME ["/var/lib/tuxee", "/root", "/init"]
+VOLUME ["/var/lib/tuxee", "/root"]
 STOPSIGNAL SIGTERM
 HEALTHCHECK --interval=30s --timeout=5s CMD ["/usr/local/bin/tuxee", "healthcheck", "--config", "/etc/tuxee/config.json"]
 ENTRYPOINT ["/usr/bin/tini", "--", "/opt/tuxee/entrypoint.sh", "/init"]

@@ -30,10 +30,13 @@ jobs:
         dockerfile:
           - name: alpine
             file: alpine.Dockerfile
+            cache: true
           - name: arch
             file: arch.Dockerfile
+            cache: true
           - name: kali
             file: kali.Dockerfile
+            cache: true
 
     steps:
       - name: Checkout repository
@@ -109,6 +112,8 @@ jobs:
           file: pwnbox.Dockerfile
           platforms: ${{ matrix.platform.platform }}
           provenance: false
+          cache-from: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:buildcache-pwnbox-${{ env.PLATFORM_PAIR }}
+          cache-to: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:buildcache-pwnbox-${{ env.PLATFORM_PAIR }},mode=max
           outputs: type=image,name=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }},push-by-digest=true,name-canonical=true,push=true
 
       - name: Export digest
