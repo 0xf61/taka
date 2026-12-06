@@ -1,5 +1,5 @@
 # ---- Stage 1: toolchain builder ----
-# go/rust/gcc/pipx only exist here; the final image never sees them (~800MB saved).
+# go/rust/gcc/uv only exist here; the final image never sees them (~800MB saved).
 # NetExec's aardwolf dep needs cargo, pdtm refuses binaries outside $HOME (run as pwnbox).
 FROM kalilinux/kali-bleeding-edge AS tools
 
@@ -20,32 +20,41 @@ ENV TZ=UTC
 
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
-    ca-certificates cargo curl gcc git golang pipx python3 python3-dev && \
+    ca-certificates cargo curl gcc git golang python3 python3-dev && \
+    curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh && \
     useradd -m pwnbox
 
-RUN go install github.com/bitquark/shortscan/cmd/shortscan@v0.9.2 && \
-    go install github.com/ropnop/kerbrute@latest && \
-    go install github.com/tomnomnom/waybackurls@latest && \
-    go install github.com/tomnomnom/httprobe@latest && \
-    go install github.com/tomnomnom/assetfinder@latest && \
-    go install github.com/tomnomnom/meg@latest && \
-    go install github.com/tomnomnom/qsreplace@latest && \
-    go install github.com/tomnomnom/gf@latest && \
-    go install github.com/lc/gau/v2/cmd/gau@latest && \
-    go install github.com/rix4uni/unew@latest && \
+RUN set -e; \
+    pids=""; \
+    for pkg in \
+      github.com/bitquark/shortscan/cmd/shortscan@v0.9.2 \
+      github.com/ropnop/kerbrute@latest \
+      github.com/tomnomnom/waybackurls@latest \
+      github.com/tomnomnom/httprobe@latest \
+      github.com/tomnomnom/assetfinder@latest \
+      github.com/tomnomnom/meg@latest \
+      github.com/tomnomnom/qsreplace@latest \
+      github.com/tomnomnom/gf@latest \
+      github.com/lc/gau/v2/cmd/gau@latest \
+      github.com/rix4uni/unew@latest \
+      github.com/gcla/termshark/v2/cmd/termshark@latest; do \
+      go install "$pkg" & \
+      pids="$pids $!"; \
+    done; \
+    for pid in $pids; do wait "$pid"; done; \
     go clean -modcache
 
 USER pwnbox
+ENV UV_TOOL_DIR=/home/pwnbox/.local/uv-tools \
+    UV_TOOL_BIN_DIR=/home/pwnbox/.local/bin
 RUN go run github.com/projectdiscovery/pdtm/cmd/pdtm@latest \
     -i nuclei,subfinder,httpx \
     -bp /home/pwnbox/.local/bin -nc -duc && \
-    PIPX_HOME=/home/pwnbox/.local/pipx PIPX_BIN_DIR=/home/pwnbox/.local/bin \
-    pipx install --force "git+https://github.com/Pennyw0rth/NetExec.git@main" && \
+    uv tool install --force "git+https://github.com/Pennyw0rth/NetExec.git@main" && \
     # first nxc run inits ~/.nxc and exits 1
     /home/pwnbox/.local/bin/nxc --version || true && \
-    PIPX_HOME=/home/pwnbox/.local/pipx PIPX_BIN_DIR=/home/pwnbox/.local/bin \
-    pipx install frida-tools && \
-    pipx install impacket && \
+    uv tool install frida-tools && \
+    uv tool install impacket && \
     go clean -modcache && rm -rf /home/pwnbox/.cache
 
 # ---- Stage 2: Tuxee web UI (replaces the old xrdp + XFCE desktop) ----
@@ -154,12 +163,11 @@ RUN apt-get update && \
     xterm \
     unzip \
     wget \
-    wireshark \
     wireguard \
     wpscan \
     zip && \
     # python3-impacket ships wrappers pointing into /usr/share/doc (which we
-    # delete); remove the broken wrappers, upstream impacket is pipx-installed
+    # delete); remove the broken wrappers, upstream impacket is uv-installed
     rm -f /usr/bin/impacket-* && \
     apt-get clean && rm -rf /var/lib/apt/lists/* /tmp/* /var/log/* \
         /usr/share/doc /usr/share/man /usr/share/locale/* /usr/share/info
@@ -187,10 +195,21 @@ RUN git clone --depth 1 https://github.com/1ndianl33t/Gf-Patterns /tmp/gfpattern
     rm -rf /tmp/gfpatterns && \
     chown -R pwnbox:pwnbox /home/pwnbox/.gf
 
-RUN git clone --depth 1 https://github.com/six2dez/OneListForAll /usr/share/onelistforall && \
-    rm -rf /usr/share/onelistforall/.git
+RUN git clone --filter=blob:none --no-checkout --depth 1 https://github.com/danielmiessler/SecLists /usr/share/seclists && \
+    git -C /usr/share/seclists sparse-checkout set --no-cone \
+      /Discovery/Web-Content/common.txt \
+      /Discovery/Web-Content/raft-medium-directories.txt \
+      /Discovery/Web-Content/raft-medium-files.txt \
+      /Discovery/DNS/subdomains-top1million-5000.txt \
+      /Discovery/DNS/subdomains-top1million-20000.txt \
+      /Fuzzing/LFI/ \
+      /Fuzzing/SQLi/ \
+      /Fuzzing/XSS/ \
+      /Usernames/top-usernames-shortlist.txt && \
+    git -C /usr/share/seclists checkout && \
+    rm -rf /usr/share/seclists/.git
 
-# Go binaries + pipx venvs (venv python paths match: same base, same python3).
+# Go binaries + uv venvs (venv python paths match: same base, same python3).
 # Must come after useradd or --chown=pwnbox can't resolve and .local ends up root-owned.
 COPY --from=tools /root/go/bin/shortscan /usr/local/bin/shortscan
 COPY --from=tools /root/go/bin/kerbrute /usr/local/bin/kerbrute
@@ -202,6 +221,7 @@ COPY --from=tools /root/go/bin/qsreplace /usr/local/bin/qsreplace
 COPY --from=tools /root/go/bin/gf /usr/local/bin/gf
 COPY --from=tools /root/go/bin/gau /usr/local/bin/gau
 COPY --from=tools /root/go/bin/unew /usr/local/bin/unew
+COPY --from=tools /root/go/bin/termshark /usr/local/bin/termshark
 COPY --from=tools --chown=pwnbox:pwnbox /home/pwnbox/.local /home/pwnbox/.local
 
 # Prebuilt release binary so main.version is embedded via ldflags (CalVer tags
