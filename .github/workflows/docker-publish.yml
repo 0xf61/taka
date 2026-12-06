@@ -7,6 +7,9 @@ on:
   push:
     branches:
       - main
+    paths:
+      - 'images/**'
+      - '.github/workflows/docker-publish.yml'
 
 env:
   REGISTRY: ghcr.io
@@ -29,13 +32,13 @@ jobs:
       matrix:
         dockerfile:
           - name: alpine
-            file: alpine.Dockerfile
+            file: images/alpine.Dockerfile
             cache: true
           - name: arch
-            file: arch.Dockerfile
+            file: images/arch.Dockerfile
             cache: true
           - name: kali
-            file: kali.Dockerfile
+            file: images/kali.Dockerfile
             cache: true
 
     steps:
@@ -59,7 +62,7 @@ jobs:
       - name: Build and push Docker image
         uses: docker/build-push-action@v7
         with:
-          context: .
+          context: images
           file: ${{ matrix.dockerfile.file }}
           platforms: linux/amd64,linux/arm64
           push: true
@@ -108,8 +111,8 @@ jobs:
         id: build
         uses: docker/build-push-action@v7
         with:
-          context: .
-          file: pwnbox.Dockerfile
+          context: images
+          file: images/pwnbox.Dockerfile
           platforms: ${{ matrix.platform.platform }}
           provenance: false
           cache-from: type=registry,ref=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:buildcache-pwnbox-${{ env.PLATFORM_PAIR }}

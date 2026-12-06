@@ -1,0 +1,4 @@
+dist/
+taka
+*.test
+.DS_Store

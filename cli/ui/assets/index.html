@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>taka — Maritime Container Deck</title>
+<link rel="stylesheet" href="/assets/app.css">
+</head>
+<body>
+<div id="login-screen" class="login-wrap hidden">
+  <form id="login-form" class="login-card">
+    <div class="brand">
+      <svg class="hull" viewBox="0 0 32 24" aria-hidden="true"><path d="M2 15h28l-4 6H6l-4-6zm13-13v11h2V2h-2zm-7 4l5 7H8V6zm16 1l-5 6h5V7z" fill="currentColor"/></svg>
+      <span>taka</span>
+    </div>
+    <p class="muted">Enter bridge password or API token</p>
+    <input id="login-secret" type="password" placeholder="Password or token" autocomplete="current-password" required>
+    <button type="submit" class="btn primary full">Board Bridge</button>
+    <div id="login-err" class="err hidden"></div>
+  </form>
+</div>
+
+<div id="app" class="shell hidden">
+  <aside class="sidebar">
+    <div class="brand-row">
+      <div class="brand">
+        <svg class="hull" viewBox="0 0 32 24" aria-hidden="true"><path d="M2 15h28l-4 6H6l-4-6zm13-13v11h2V2h-2zm-7 4l5 7H8V6zm16 1l-5 6h5V7z" fill="currentColor"/></svg>
+        <span>taka</span>
+      </div>
+      <span id="ver-badge" class="badge"></span>
+    </div>
+
+    <div class="side-label">DOCKER CONTEXT</div>
+    <div id="ctx-pills" class="ctx-list"></div>
+
+    <div class="side-label">DECK</div>
+    <nav class="nav">
+      <button class="nav-item active" data-view="fleet"><span>1</span> Fleet</button>
+      <button class="nav-item" data-view="networks"><span>2</span> Networks</button>
+      <button class="nav-item" data-view="images"><span>3</span> Images</button>
+      <button class="nav-item" data-view="contexts"><span>4</span> Contexts</button>
+      <button class="nav-item" data-view="settings"><span>5</span> Settings</button>
+    </nav>
+
+    <div class="side-foot">
+      <button id="btn-help" class="btn ghost full" title="Shortcuts (?)">? Shortcuts</button>
+      <button id="btn-logout" class="btn ghost full hidden">Logout</button>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div class="top-left">
+        <h1 id="view-title">Fleet</h1>
+        <span id="daemon-pill" class="pill">connecting…</span>
+      </div>
+      <div class="top-right">
+        <input id="search-input" class="search" type="search" placeholder="Filter (/) …" aria-label="Filter">
+        <button id="btn-new" class="btn primary">+ New (n)</button>
+        <button id="btn-refresh" class="btn ghost" title="Refresh">↻</button>
+      </div>
+    </header>
+
+    <div id="banner-err" class="banner hidden"></div>
+
+    <section id="view-container" class="content"></section>
+  </main>
+
+  <aside id="inspector" class="inspector hidden">
+    <div class="insp-head">
+      <div>
+        <strong id="insp-title">Container</strong>
+        <div id="insp-sub" class="muted mono"></div>
+      </div>
+      <button id="insp-close" class="btn ghost">✕</button>
+    </div>
+    <div id="insp-body" class="insp-body"></div>
+  </aside>
+</div>
+
+<div id="modal-backdrop" class="modal-backdrop hidden">
+  <div id="modal-box" class="modal"></div>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+<script src="/assets/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,66 @@
+name: Release taka CLI & WebUI
+
+on:
+  push:
+    tags:
+      - '20[0-9][0-9][0-1][0-9][0-3][0-9]*'
+      - 'v20[0-9][0-9][0-1][0-9][0-3][0-9]*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'DateVer tag (defaults to YYYYMMDD)'
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go test -race ./...
+
+  release:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build static binaries
+        id: build
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            RAW="${{ inputs.tag }}"
+            [ -n "$RAW" ] || RAW="$(date -u +%Y%m%d)"
+          else
+            RAW="${GITHUB_REF_NAME}"
+          fi
+          VERSION="${RAW#v}"
+          echo "tag=${RAW}" >> "$GITHUB_OUTPUT"
+          COMMIT="${GITHUB_SHA::7}"
+          mkdir -p dist
+          for pair in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+            GOOS="${pair%/*}"
+            GOARCH="${pair#*/}"
+            CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" \
+              go build -trimpath \
+              -ldflags "-s -w -X github.com/0xf61/taka/cli/version.Version=${VERSION} -X github.com/0xf61/taka/cli/version.Commit=${COMMIT}" \
+              -o "dist/taka-${GOOS}-${GOARCH}" .
+          done
+          (cd dist && sha256sum taka-* > SHA256SUMS.txt)
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.build.outputs.tag }}
+          files: |
+            dist/taka-*
+            dist/SHA256SUMS.txt
+          generate_release_notes: true
