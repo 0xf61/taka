@@ -92,13 +92,13 @@ RUN apt-get update && \
     bettercap \
     bloodyad \
     btop \
-    burpsuite \
     caido \
     certipy-ad \
     chisel \
     coercer \
     curl \
     dbus \
+    default-jre \
     enum4linux-ng \
     evil-winrm \
     fastfetch \
@@ -143,7 +143,6 @@ RUN apt-get update && \
     responder \
     ripgrep \
     rlwrap \
-    seclists \
     smbclient \
     sqlmap \
     sudo \
