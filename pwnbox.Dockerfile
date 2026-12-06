@@ -131,7 +131,6 @@ RUN apt-get update && \
     metasploit-framework \
     microsocks \
     mitm6 \
-    neovim \
     net-tools \
     nmap \
     openconnect \
@@ -215,6 +214,16 @@ RUN curl -fsSL -o /tmp/iz "https://github.com/0xf61/iz/releases/latest/download/
     (cd /tmp && grep "  iz-linux-${TARGETARCH}\$" iz.sha256 | sed "s/iz-linux-${TARGETARCH}/iz/" | sha256sum -c -) && \
     install -m 0755 /tmp/iz /usr/local/bin/iz && \
     rm -f /tmp/iz /tmp/iz.sha256
+
+# Editor: red on amd64 (single binary, ~72 MB); neovim on arm64 until Linux ARM64 binary ships.
+RUN if [ "$TARGETARCH" = "amd64" ]; then \
+      curl -fsSL https://getred.dev/install.sh | RED_INSTALL_DIR=/usr/local/bin sh && \
+      red --self-check; \
+    else \
+      apt-get update && \
+      apt-get install -y --no-install-recommends neovim && \
+      apt-get clean && rm -rf /var/lib/apt/lists/*; \
+    fi
 
 RUN echo "fish_add_path -g /home/pwnbox/.local/bin" >> /etc/fish/config.fish
 ENV PATH="/home/pwnbox/.local/bin:${PATH}"

@@ -27,7 +27,6 @@ RUN apt -y update && apt -y upgrade && \
   git \
   gzip \
   lazygit \
-  neovim \
   python3 \
   ripgrep \
   tmux \
@@ -38,11 +37,16 @@ COPY tmux.conf /etc/tmux.conf
 
 RUN curl -fsSL https://pkgs.netbird.io/install.sh | sh
 
-# Install lazyvim
-RUN git clone https://github.com/LazyVim/starter ~/.config/nvim && rm -rf ~/.config/nvim/.git
-
-# Change working Dir
+# Install red on amd64; keep neovim + lazyvim on arm64 until Linux ARM64 binary ships
+ARG TARGETARCH
 WORKDIR /root
-
-# Cloud Build LazyVim
-RUN nvim --headless "+Lazy! sync" +qa
+RUN if [ "$TARGETARCH" = "amd64" ]; then \
+      curl -fsSL https://getred.dev/install.sh | RED_INSTALL_DIR=/usr/local/bin sh && \
+      red --self-check; \
+    else \
+      DEBIAN_FRONTEND=noninteractive apt-get update && \
+      DEBIAN_FRONTEND=noninteractive apt-get install -yq neovim && \
+      git clone https://github.com/LazyVim/starter ~/.config/nvim && \
+      rm -rf ~/.config/nvim/.git && \
+      nvim --headless "+Lazy! sync" +qa; \
+    fi

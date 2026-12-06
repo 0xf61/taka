@@ -14,7 +14,6 @@ RUN pacman -Syu --noconfirm \
   git \
   gzip \
   lazygit \
-  neovim \
   python3 \
   unzip \
   ripgrep \
@@ -29,11 +28,15 @@ RUN pacman -S --noconfirm \
   go \
   npm
 
-# Install lazyvim
-RUN git clone https://github.com/LazyVim/starter ~/.config/nvim && rm -rf ~/.config/nvim/.git
-
-# Change working Dir
+# Install red on amd64; keep neovim + lazyvim on arm64 until Linux ARM64 binary ships
+ARG TARGETARCH
 WORKDIR /root
-
-# Cloud Build LazyVim
-RUN nvim --headless "+Lazy! sync" +qa
+RUN if [ "$TARGETARCH" = "amd64" ]; then \
+      curl -fsSL https://getred.dev/install.sh | RED_INSTALL_DIR=/usr/local/bin sh && \
+      red --self-check; \
+    else \
+      pacman -S --noconfirm neovim && \
+      git clone https://github.com/LazyVim/starter ~/.config/nvim && \
+      rm -rf ~/.config/nvim/.git && \
+      nvim --headless "+Lazy! sync" +qa; \
+    fi
