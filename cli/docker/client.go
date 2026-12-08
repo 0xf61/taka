@@ -262,10 +262,15 @@ fi`
 	}
 
 	shellScript := `if [ "$(id -u)" = "0" ] && id -u pwnbox >/dev/null 2>&1; then
-  export HOME=/home/pwnbox
+  export HOME=/home/pwnbox USER=pwnbox LOGNAME=pwnbox
+  PATH="/home/pwnbox/.local/bin:$PATH"
+  export PATH
   cwd=$(pwd 2>/dev/null || echo /)
-  if [ "$cwd" = "/" ] || [ "$cwd" = "/root" ] || ! su -s /bin/sh pwnbox -c "test -r '$cwd' && test -x '$cwd'" 2>/dev/null; then
+  if [ "$cwd" = "/" ] || [ "$cwd" = "/root" ]; then
     cd /home/pwnbox 2>/dev/null || true
+  fi
+  if command -v setpriv >/dev/null 2>&1; then
+    exec setpriv --reuid="$(id -u pwnbox)" --regid="$(id -g pwnbox)" --init-groups sh -c "$1" taka-term
   fi
   exec su -s /bin/sh pwnbox -c "$1"
 fi

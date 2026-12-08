@@ -7,7 +7,7 @@ Spin up battle-ready `pwnbox`, `kali`, `arch`, or `alpine` containers locally or
 - **10.1 GB full `pwnbox`, not 35 GB of X11/VDI** — no XFCE, no KasmVNC, no Electron, no browser-streaming lag.
 - **One static binary (`taka`)** — CLI + embedded WebUI + vendored `xterm.js`. Drop it in `/usr/local/bin` and go.
 - **Seamless laptop ↔ phone sessions** — detach from `taka sh` on your workstation and reattach to the exact same recorded `tmux` session in the mobile WebUI.
-- **Built for real engagements** — automatic `asciinema` audit casts, VPN (`NET_ADMIN` + `/dev/net/tun`) by default, live Docker network wiring, and secrets passed by env-var *name* only.
+- **Built for real engagements** — automatic `asciinema` audit casts + preinstalled [`iz`](https://github.com/0xf61/iz) searchable command ledger (`pwnbox`), VPN (`NET_ADMIN` + `/dev/net/tun`) by default, live Docker network wiring, and secrets passed by env-var *name* only.
 
 <p align="center">
   <img width="3847" height="1896" alt="Taka WebUI — Fleet &amp; Inspector (Desktop &amp; Mobile)" src="https://github.com/user-attachments/assets/fab81984-1fef-44ec-b6fd-b37bdc32c416" />
@@ -16,9 +16,9 @@ Spin up battle-ready `pwnbox`, `kali`, `arch`, or `alpine` containers locally or
 </p>
 
 <p align="center">
-  <img width="3847" height="1896" alt="Taka WebUI Terminal — asciinema + tmux (Desktop &amp; Mobile)" src="https://github.com/user-attachments/assets/86b806a5-5c63-42cd-b94c-e093771e11a5" />
+  <img width="3847" height="1896" alt="Taka WebUI Terminal — asciinema + tmux + iz (Desktop &amp; Mobile)" src="https://github.com/user-attachments/assets/1448dc04-f528-4386-b94c-a48199d9cb8c" />
   <br />
-  <sub><em>Embedded xterm.js terminal with automatic <code>asciinema</code> recording, persistent <code>tmux</code>, mobile keybar, and inline port-forwarding drawer</em></sub>
+  <sub><em>Embedded xterm.js terminal with automatic <code>asciinema</code> recording, persistent <code>tmux</code>, <a href="https://github.com/0xf61/iz"><code>iz</code></a> execution ledger, mobile keybar, and inline port-forwarding drawer</em></sub>
 </p>
 
 ## Why Taka? (Taka vs. Alternatives)
@@ -29,7 +29,7 @@ Most containerized pentest suites and browser-VDI stacks (Kasm desktops, monolit
 | :--- | :--- | :--- |
 | **Full `pwnbox` image size** | **~10.1 GB** on disk (even leaner `kali` / `arch` / `alpine` presets) | **15–35+ GB** on disk (VDI / monolithic desktop images) |
 | **WebUI & Browser Terminal** | Single static Go binary (`taka ui`) + vendored `xterm.js` (WebSocket PTY + mobile keybar) & [Tuxee](https://github.com/agent0ai/tuxee) | Heavy Xorg / XFCE / KasmVNC / video-streaming browser layers |
-| **Session Recording & Persistence** | Automatic `asciinema` (`.cast`) + shared `tmux` session across CLI (`taka sh`) and Desktop/Mobile WebUI | Manual recording setup or lost sessions on disconnect |
+| **Session Recording & Audit Trail** | Automatic `asciinema` (`.cast`) + shared `tmux` across CLI/WebUI + [`iz`](https://github.com/0xf61/iz) searchable local/synced execution ledger in `pwnbox` | Manual recording, lost sessions on disconnect, and unsearchable scrollback |
 | **Host Env Passthrough** | **Names-only** passthrough via `-e`, `--env-prefix`, and WebUI Settings saved presets — **values never touch the browser or argv** | Plaintext `-e KEY=VAL` in shell history, `.env` files, or web forms |
 | **OverlayFS Diff Backup & Import** | Smart `export` / `import` of changed files only (`<name>-<date>.tar.gz`, `~/.cache` excluded by default) | Multi-GB container commits, volume dumps, or manual tarballs |
 | **Live Port Forwarding & SOCKS5** | Instant per-container TCP tunnels & SOCKS5 (`1080`) from Inspector or inside the terminal (`⌥P` / `⌃⇧P`) without restarts | Recreating containers with `-p` or juggling manual `ssh -L`/`-D` |
@@ -102,6 +102,23 @@ taka export taka-mybox --path /home/pwnbox/.taka-casts
 # Restore an exported archive into a container
 taka import taka-mybox taka-mybox-20261208-120933.tar.gz
 ```
+
+## Audit Trail (`asciinema` + `iz`)
+
+Every `taka sh` and WebUI session automatically records a full visual replay to `~/.taka-casts/*.cast` via `asciinema`. For structured, searchable evidence, `pwnbox` preinstalls companion tool [**`iz`**](https://github.com/0xf61/iz) — a local-first, syncable command execution ledger:
+
+```sh
+# Record a command's metadata and full output in iz's searchable ledger
+iz -- nmap -sC -sV 10.10.10.10
+
+# Instantly recall past commands and outputs across engagements
+iz recall "10.10.10.10"
+
+# Optional: sync the ledger off ephemeral containers (pass IZ_* via Host Env Passthrough below)
+iz sync
+```
+
+`asciinema` gives you full-session playback; [`iz`](https://github.com/0xf61/iz) makes every run and output searchable and portable across boxes.
 
 ## Host Env Passthrough (Zero Secret Exposure)
 
@@ -245,7 +262,7 @@ launchctl bootout "gui/$(id -u)/io.0xf61.taka-ui"
 
 | Preset | Image | Notes |
 | :--- | :--- | :--- |
-| `pwnbox` | `ghcr.io/0xf61/taka:pwnbox` | Kali-based security research box with Tuxee on `:1337`, `tmux`, `asciinema`, `fish`, `netexec`, `impacket`, `bloodyad`, `certipy-ad`, `coercer`, `kerbrute`, `nuclei`, `sqlmap`, `metasploit`, `chisel`, `ligolo-ng`, `gh`, `iz`, and recon tools (`assetfinder`, `waybackurls`, `gau`, `httprobe`, `gf`, `meg`, `qsreplace`). |
+| `pwnbox` | `ghcr.io/0xf61/taka:pwnbox` | Kali-based security research box with Tuxee on `:1337`, `tmux`, `asciinema`, `fish`, `netexec`, `impacket`, `bloodyad`, `certipy-ad`, `coercer`, `kerbrute`, `nuclei`, `sqlmap`, `metasploit`, `chisel`, `ligolo-ng`, `gh`, [`iz`](https://github.com/0xf61/iz), and recon tools (`assetfinder`, `waybackurls`, `gau`, `httprobe`, `gf`, `meg`, `qsreplace`). |
 | `kali` | `ghcr.io/0xf61/taka:kali` | Lean Kali rolling container with `fish`, `tmux`, `asciinema`, `lazygit`, and `netbird`. |
 | `arch` | `ghcr.io/0xf61/taka:arch` | Arch Linux dev container with `fish`, `tmux`, `asciinema`, Go, Rust, and Node. |
 | `alpine` | `ghcr.io/0xf61/taka:alpine` | Minimal Alpine container with `fish`, `tmux`, `asciinema`, Neovim (LazyVim), Go, Rust, and Node. |
