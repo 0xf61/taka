@@ -1,13 +1,13 @@
 # Taka
 
-**Instant pentest & dev containers. One static Go binary. Zero desktop bloat.**
+**Spin up. Hack. Export. Destroy.**
 
-Spin up battle-ready `pwnbox`, `kali`, `arch`, or `alpine` containers locally or over SSH — and drive them from a fast CLI or an embedded browser deck with **live `tmux` + `asciinema` terminals, one-click TCP/SOCKS5 tunnels, OverlayFS diff backups, and zero-leak host env passthrough**.
+When you are juggling multiple engagements under deadline pressure, it is easy to mix client workspaces, forget to start evidence recording, or tear down a container before backing up your loot. **Taka** automates the ephemeral container lifecycle across local and remote SSH Docker hosts — combining lean security & dev images with a single static Go CLI and embedded WebUI.
 
-- **10.1 GB full `pwnbox`, not 35 GB of X11/VDI** — no XFCE, no KasmVNC, no Electron, no browser-streaming lag.
-- **One static binary (`taka`)** — CLI + embedded WebUI + vendored `xterm.js`. Drop it in `/usr/local/bin` and go.
-- **Seamless laptop ↔ phone sessions** — detach from `taka sh` on your workstation and reattach to the exact same recorded `tmux` session in the mobile WebUI.
-- **Built for real engagements** — automatic `asciinema` audit casts, VPN (`NET_ADMIN` + `/dev/net/tun`) by default, live Docker network wiring, and secrets passed by env-var *name* only.
+- **Automated engagement isolation** — spin up a clean box per engagement, auto-record every shell (`tmux` + `asciinema`), export only the OverlayFS diff (`~/.cache` excluded) into a portable archive, and destroy the container when you are done.
+- **Built for local & remote ops** — switch seamlessly across local `unix://` and remote `ssh://` Docker contexts, open instant live TCP & SOCKS5 port forwards without restarting containers, and inject secrets via names-only **Host Env Passthrough**.
+- **Two modular products, zero lock-in** — run **Taka Images** (`pwnbox`, `kali`, `arch`, `alpine`) standalone with plain `docker run`, or point **Taka CLI & WebUI (`taka`)** at *any* Docker container or image you already use.
+- **Persistent memory for disposable boxes** — `pwnbox` preinstalls companion tool [**`iz`**](https://github.com/0xf61/iz), an AI memory and command execution/output ledger that captures commands, colored outputs, and engagement context so nothing vanishes when a container is destroyed.
 
 <p align="center">
   <img width="3847" height="1896" alt="Taka WebUI — Fleet &amp; Inspector (Desktop &amp; Mobile)" src="https://github.com/user-attachments/assets/fab81984-1fef-44ec-b6fd-b37bdc32c416" />
@@ -16,27 +16,29 @@ Spin up battle-ready `pwnbox`, `kali`, `arch`, or `alpine` containers locally or
 </p>
 
 <p align="center">
-  <img width="3847" height="1896" alt="Taka WebUI Terminal — asciinema + tmux (Desktop &amp; Mobile)" src="https://github.com/user-attachments/assets/86b806a5-5c63-42cd-b94c-e093771e11a5" />
+  <img width="3847" height="1896" alt="Taka WebUI Terminal — asciinema + tmux + iz (Desktop &amp; Mobile)" src="https://github.com/user-attachments/assets/e20304ea-514c-49c4-a200-ac00a2c50711" />
   <br />
-  <sub><em>Embedded xterm.js terminal with automatic <code>asciinema</code> recording, persistent <code>tmux</code>, mobile keybar, and inline port-forwarding drawer</em></sub>
+  <sub><em>Embedded xterm.js terminal with automatic <code>asciinema</code> recording, persistent <code>tmux</code>, <a href="https://github.com/0xf61/iz"><code>iz</code></a> execution ledger, mobile keybar, and inline port-forwarding drawer</em></sub>
 </p>
 
-## Why Taka? (Taka vs. Alternatives)
+## The Lifecycle: Spin Up, Hack, Export, Destroy
 
-Most containerized pentest suites and browser-VDI stacks (Kasm desktops, monolithic 30+ GB frameworks) ship full X11/XFCE/VNC stacks, duplicate toolchains, and gigabytes of desktop overhead you rarely touch. Taka keeps the tools and drops the dead weight:
+Under tight engagement deadlines, operational hygiene is usually the first thing to slip. Taka turns isolation, evidence capture, and clean teardown into the default workflow:
 
-| Feature | Taka (`pwnbox` / `kali` / `arch` / `alpine`) | Heavyweight Alternatives (Kasm, VDI & monolithic suites) |
-| :--- | :--- | :--- |
-| **Full `pwnbox` image size** | **~10.1 GB** on disk (even leaner `kali` / `arch` / `alpine` presets) | **15–35+ GB** on disk (VDI / monolithic desktop images) |
-| **WebUI & Browser Terminal** | Single static Go binary (`taka ui`) + vendored `xterm.js` (WebSocket PTY + mobile keybar) & [Tuxee](https://github.com/agent0ai/tuxee) | Heavy Xorg / XFCE / KasmVNC / video-streaming browser layers |
-| **Session Recording & Persistence** | Automatic `asciinema` (`.cast`) + shared `tmux` session across CLI (`taka sh`) and Desktop/Mobile WebUI | Manual recording setup or lost sessions on disconnect |
-| **Host Env Passthrough** | **Names-only** passthrough via `-e`, `--env-prefix`, and WebUI Settings saved presets — **values never touch the browser or argv** | Plaintext `-e KEY=VAL` in shell history, `.env` files, or web forms |
-| **OverlayFS Diff Backup & Import** | Smart `export` / `import` of changed files only (`<name>-<date>.tar.gz`, `~/.cache` excluded by default) | Multi-GB container commits, volume dumps, or manual tarballs |
-| **Live Port Forwarding & SOCKS5** | Instant per-container TCP tunnels & SOCKS5 (`1080`) from Inspector or inside the terminal (`⌥P` / `⌃⇧P`) without restarts | Recreating containers with `-p` or juggling manual `ssh -L`/`-D` |
-| **Multi-Host Docker Contexts** | Built-in `unix://` & `ssh://` context switcher with live probing and SSE updates | Single-host only or separate wrapper scripts |
-| **Live Network Control** | Create, inspect, and hot-wire/unwire Docker networks in WebUI & CLI (`taka net`) | Manual `docker network` commands |
-| **CLI / WebUI Binary Targets** | Prebuilt static Go binaries: **`darwin/arm64`**, **`linux/amd64`**, **`linux/arm64`** (plus `go install` for any Go target) | Heavy Docker Compose stacks, Python/Node runtimes, or OS-locked installers |
-| **Docker Image Architectures** | Native multi-arch **`linux/amd64`** & **`linux/arm64`** GHCR images rebuilt weekly | Often `amd64`-only or slow QEMU emulation on Apple Silicon / ARM servers |
+| Stage | What Taka Automates |
+| :--- | :--- |
+| **1. Spin up** | Launch an isolated, VPN-ready (`NET_ADMIN` + `/dev/net/tun`) container on a local or remote `ssh://` Docker host, passing secrets by **env-var name only** so values never leak into shell history, disk, or browser storage. |
+| **2. Hack & operate** | Work from CLI (`taka sh`) or the embedded `xterm.js` WebUI (desktop & mobile) over shared `tmux` sessions. Open live TCP and SOCKS5 (`1080`) port forwards on the fly (`⌥P` / `⌃⇧P`) without recreating containers, and hot-wire Docker networks live (`taka net`). |
+| **3. Export & preserve** | Every shell records automatically to `asciinema` (`.cast`), while [`iz`](https://github.com/0xf61/iz) in `pwnbox` captures commands, colored outputs, and engagement context in a searchable, syncable ledger. Run `taka export` to snapshot only the OverlayFS diff (`~/.cache` excluded) into a compact `.tar.gz`. |
+| **4. Destroy** | Tear the container down with confidence — zero cross-client contamination, full audit trail archived, and instant restore anytime with `taka import`. |
+
+## Two Modular Products — Better Together
+
+Use either piece independently, or pair them for the full workflow:
+
+1. **Taka Images (`pwnbox`, `kali`, `arch`, `alpine`)** — Lean, multi-arch (`linux/amd64`, `linux/arm64`) security and dev containers rebuilt weekly on GHCR. Pull and run them standalone with plain `docker run`, no `taka` binary required.
+2. **Taka CLI & WebUI (`taka`)** — A single static `CGO_ENABLED=0` Go binary (`darwin/arm64`, `linux/amd64`, `linux/arm64`) that manages **any** Docker container or image across local and remote SSH Docker contexts — adding browser `tmux` + `asciinema` terminals, live TCP/SOCKS5 port forwarding, OverlayFS diff export/import, live network wiring, and zero-leak Host Env Passthrough.
+3. **Companion Memory & Ledger ([`iz`](https://github.com/0xf61/iz))** — Preinstalled in `pwnbox`, `iz` pairs with Taka's disposable containers as a persistent AI memory and command execution/output ledger, preserving commands, full colored terminal output, and engagement notes across container lifecycles.
 
 ## Install
 
@@ -102,6 +104,23 @@ taka export taka-mybox --path /home/pwnbox/.taka-casts
 # Restore an exported archive into a container
 taka import taka-mybox taka-mybox-20261208-120933.tar.gz
 ```
+
+## Audit Trail (`asciinema` + `iz`)
+
+Every `taka sh` and WebUI session automatically records a full visual replay to `~/.taka-casts/*.cast` via `asciinema`. For structured, searchable evidence, `pwnbox` preinstalls companion tool [**`iz`**](https://github.com/0xf61/iz) — a local-first, syncable command execution ledger:
+
+```sh
+# Record a command's metadata and full output in iz's searchable ledger
+iz -- nmap -sC -sV 10.10.10.10
+
+# Instantly recall past commands and outputs across engagements
+iz recall "10.10.10.10"
+
+# Optional: sync the ledger off ephemeral containers (pass IZ_* via Host Env Passthrough below)
+iz sync
+```
+
+`asciinema` gives you full-session playback; [`iz`](https://github.com/0xf61/iz) makes every run and output searchable and portable across boxes.
 
 ## Host Env Passthrough (Zero Secret Exposure)
 
@@ -245,7 +264,7 @@ launchctl bootout "gui/$(id -u)/io.0xf61.taka-ui"
 
 | Preset | Image | Notes |
 | :--- | :--- | :--- |
-| `pwnbox` | `ghcr.io/0xf61/taka:pwnbox` | Kali-based security research box with Tuxee on `:1337`, `tmux`, `asciinema`, `fish`, `netexec`, `impacket`, `bloodyad`, `certipy-ad`, `coercer`, `kerbrute`, `nuclei`, `sqlmap`, `metasploit`, `chisel`, `ligolo-ng`, `gh`, `iz`, and recon tools (`assetfinder`, `waybackurls`, `gau`, `httprobe`, `gf`, `meg`, `qsreplace`). |
+| `pwnbox` | `ghcr.io/0xf61/taka:pwnbox` | Kali-based security research box with Tuxee on `:1337`, `tmux`, `asciinema`, `fish`, `netexec`, `impacket`, `bloodyad`, `certipy-ad`, `coercer`, `kerbrute`, `nuclei`, `sqlmap`, `metasploit`, `chisel`, `ligolo-ng`, `gh`, [`iz`](https://github.com/0xf61/iz), and recon tools (`assetfinder`, `waybackurls`, `gau`, `httprobe`, `gf`, `meg`, `qsreplace`). |
 | `kali` | `ghcr.io/0xf61/taka:kali` | Lean Kali rolling container with `fish`, `tmux`, `asciinema`, `lazygit`, and `netbird`. |
 | `arch` | `ghcr.io/0xf61/taka:arch` | Arch Linux dev container with `fish`, `tmux`, `asciinema`, Go, Rust, and Node. |
 | `alpine` | `ghcr.io/0xf61/taka:alpine` | Minimal Alpine container with `fish`, `tmux`, `asciinema`, Neovim (LazyVim), Go, Rust, and Node. |
