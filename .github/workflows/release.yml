@@ -48,7 +48,7 @@ jobs:
           echo "tag=${RAW}" >> "$GITHUB_OUTPUT"
           COMMIT="${GITHUB_SHA::7}"
           mkdir -p dist
-          for pair in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+          for pair in linux/amd64 linux/arm64 darwin/arm64; do
             GOOS="${pair%/*}"
             GOARCH="${pair#*/}"
             CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" \
