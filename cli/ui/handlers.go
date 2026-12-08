@@ -263,7 +263,23 @@ func (s *Server) handleContainerDiff(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"paths": paths})
 }
 
+type lazyExportWriter struct {
+	w        http.ResponseWriter
+	filename string
+	started  bool
+}
+
+func (l *lazyExportWriter) Write(p []byte) (int, error) {
+	if !l.started {
+		l.started = true
+		l.w.Header().Set("Content-Type", "application/gzip")
+		l.w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, l.filename))
+	}
+	return l.w.Write(p)
+}
+
 func (s *Server) handleExportContainer(w http.ResponseWriter, r *http.Request) {
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(10 * time.Minute))
 	client, dc, err := s.dockerClient(r)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
@@ -278,29 +294,18 @@ func (s *Server) handleExportContainer(w http.ResponseWriter, r *http.Request) {
 	allDiff := r.URL.Query().Get("all") == "1"
 	includeCache := r.URL.Query().Get("include_cache") == "1"
 
-	if targetPath == "" {
-		paths, err := docker.SummarizeContainerDiff(r.Context(), dc, id, allDiff, includeCache)
-		if err != nil {
-			writeJSONError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		if len(paths) == 0 {
-			writeJSONError(w, http.StatusNotFound, "no changed files found in container diff")
-			return
-		}
-	}
-
-	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(10 * time.Minute))
 	filename := docker.ExportFilename(r.Context(), client, id, time.Now())
-	w.Header().Set("Content-Type", "application/gzip")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	lw := &lazyExportWriter{w: w, filename: filename}
 	opts := docker.ExportOptions{
 		TargetPath:   targetPath,
 		AllDiff:      allDiff,
 		IncludeCache: includeCache,
 	}
-	if err := docker.ExportContainerArchive(r.Context(), dc, id, opts, w); err != nil {
-		// Headers may already be sent if streaming started; best-effort log/error
+	if err := docker.ExportContainerArchive(r.Context(), dc, id, opts, lw); err != nil {
+		if !lw.started {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		_, _ = fmt.Fprintf(w, "\nexport error: %v\n", err)
 	}
 }

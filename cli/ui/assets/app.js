@@ -3,6 +3,9 @@
     view: 'fleet',
     ctx: '',
     ctxSeq: 0,
+    viewSeq: 0,
+    ctxAbort: null,
+    viewErr: false,
     contexts: [],
     containers: [],
     networks: [],
@@ -154,13 +157,24 @@
   async function selectContext(name) {
     state.ctx = name;
     state.ctxSeq += 1;
+    state.viewSeq += 1;
+    state.viewErr = false;
+    const seq = state.ctxSeq;
+    if (state.ctxAbort) {
+      state.ctxAbort.abort();
+    }
+    state.ctxAbort = new AbortController();
+    if (state.sse) {
+      state.sse.close();
+      state.sse = null;
+    }
+    clearTimeout(state.sseTimer);
     state.selectedIdx = 0;
-    state.inspectedId = '';
     state.containers = [];
     state.networks = [];
     state.images = [];
     state.settings = null;
-    $('inspector').classList.add('hidden');
+    closeInspector();
     closeCtxMenu();
     $('view-container').replaceChildren(el('div', { class: 'card muted', text: `Connecting to ${name}…` }));
     renderContextPills();
@@ -169,6 +183,7 @@
       api('/api/contexts/active', { method: 'POST', body: { name } }).catch(() => {});
     }
     await refreshAll();
+    if (seq !== state.ctxSeq) return;
     connectSSE();
   }
 
@@ -228,20 +243,21 @@
   async function checkDaemon() {
     const pill = $('daemon-pill');
     const seq = state.ctxSeq;
+    const signal = state.ctxAbort ? state.ctxAbort.signal : undefined;
     try {
-      const s = await api(`/api/settings${ctxQuery()}`);
+      const s = await api(`/api/settings${ctxQuery()}`, { signal });
       if (seq !== state.ctxSeq) return;
       state.settings = s;
       if (s.daemon_ok) {
         pill.textContent = `${s.context.name} · API ${s.api_version || 'ok'} ▾`;
         pill.className = 'pill pill-btn ok';
-        $('banner-err').classList.add('hidden');
+        if (!state.viewErr) $('banner-err').classList.add('hidden');
       } else {
         pill.textContent = `${s.context.name} · offline ▾`;
         pill.className = 'pill pill-btn err';
       }
     } catch (e) {
-      if (seq !== state.ctxSeq) return;
+      if (seq !== state.ctxSeq || (e && e.name === 'AbortError')) return;
       pill.textContent = `${state.ctx || 'context'} · error ▾`;
       pill.className = 'pill pill-btn err';
     }
@@ -260,47 +276,65 @@
     ]));
   }
 
+  function renderCurrentView() {
+    if (state.view === 'fleet') renderFleet(true);
+    else if (state.view === 'networks') renderNetworks();
+    else if (state.view === 'images') renderImages();
+    else if (state.view === 'contexts') renderContexts();
+    else if (state.view === 'settings') renderSettings();
+  }
+
   async function refreshCurrentView() {
     const seq = state.ctxSeq;
+    const vseq = state.viewSeq;
+    const view = state.view;
+    const signal = state.ctxAbort ? state.ctxAbort.signal : undefined;
+    const stale = () => seq !== state.ctxSeq || vseq !== state.viewSeq || view !== state.view;
     try {
-      if (state.view === 'fleet') {
+      if (view === 'fleet') {
         const [res, tuns] = await Promise.all([
-          api(`/api/containers${ctxQuery()}`),
-          api('/api/tunnels').catch(() => []),
+          api(`/api/containers${ctxQuery()}`, { signal }),
+          api('/api/tunnels', { signal }).catch(() => []),
         ]);
-        if (seq !== state.ctxSeq) return;
-        state.containers = res;
+        if (stale()) return;
+        state.containers = Array.isArray(res) ? res : [];
         state.tunnels = Array.isArray(tuns) ? tuns : [];
+        state.viewErr = false;
         renderFleet(true);
         syncTunnelLists();
-      } else if (state.view === 'networks') {
-        const res = await api(`/api/networks${ctxQuery()}`);
-        if (seq !== state.ctxSeq) return;
-        state.networks = res;
+      } else if (view === 'networks') {
+        const res = await api(`/api/networks${ctxQuery()}`, { signal });
+        if (stale()) return;
+        state.networks = Array.isArray(res) ? res : [];
+        state.viewErr = false;
         renderNetworks();
-      } else if (state.view === 'images') {
-        const res = await api(`/api/images${ctxQuery()}`);
-        if (seq !== state.ctxSeq) return;
-        state.images = res.images || [];
-        state.presets = res.presets || state.presets;
+      } else if (view === 'images') {
+        const res = await api(`/api/images${ctxQuery()}`, { signal });
+        if (stale()) return;
+        state.images = (res && res.images) || [];
+        state.presets = (res && res.presets) || state.presets;
+        state.viewErr = false;
         renderImages();
-      } else if (state.view === 'contexts') {
+      } else if (view === 'contexts') {
         await loadContexts();
-        if (seq !== state.ctxSeq) return;
+        if (stale()) return;
+        state.viewErr = false;
         renderContexts();
-      } else if (state.view === 'settings') {
-        const res = await api(`/api/settings${ctxQuery()}`);
-        if (seq !== state.ctxSeq) return;
+      } else if (view === 'settings') {
+        const res = await api(`/api/settings${ctxQuery()}`, { signal });
+        if (stale()) return;
         state.settings = res;
+        state.viewErr = false;
         renderSettings();
       }
       $('banner-err').classList.add('hidden');
     } catch (e) {
-      if (seq !== state.ctxSeq) return;
+      if (stale() || (e && e.name === 'AbortError')) return;
       if (e.message !== 'Unauthorized') {
-        if (state.view === 'fleet') state.containers = [];
-        else if (state.view === 'networks') state.networks = [];
-        else if (state.view === 'images') state.images = [];
+        state.viewErr = true;
+        if (view === 'fleet') state.containers = [];
+        else if (view === 'networks') state.networks = [];
+        else if (view === 'images') state.images = [];
         $('banner-err').textContent = e.message;
         $('banner-err').classList.remove('hidden');
         renderOfflineState(e.message);
@@ -1191,6 +1225,8 @@
 
   function switchView(v) {
     state.view = v;
+    state.viewSeq += 1;
+    state.viewErr = false;
     state.selectedIdx = 0;
     const titles = { fleet: 'Fleet', networks: 'Networks', images: 'Images', contexts: 'Contexts', settings: 'Settings' };
     $('view-title').textContent = titles[v] || v;
@@ -1243,7 +1279,7 @@
   document.addEventListener('click', (e) => {
     if (!e.target.closest('.ctx-dropdown')) closeCtxMenu();
   });
-  $('search-input').addEventListener('input', (e) => { state.filter = e.target.value; refreshCurrentView(); });
+  $('search-input').addEventListener('input', (e) => { state.filter = e.target.value; renderCurrentView(); });
   $('btn-refresh').addEventListener('click', refreshAll);
   $('btn-help').addEventListener('click', openShortcutsModal);
   $('insp-close').addEventListener('click', closeInspector);

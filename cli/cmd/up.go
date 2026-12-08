@@ -35,7 +35,7 @@ func runUp(ctx context.Context, explicitCtx string, args []string) error {
 	var envPrefixes stringSlice
 	fs.Var(&envPrefixes, "env-prefix", "pass all host env vars matching prefix, e.g. IZ_ (repeatable)")
 
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlagsInterspersed(fs, args); err != nil {
 		return err
 	}
 	target := "pwnbox"

@@ -10,7 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"os/exec"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -33,9 +33,11 @@ func (s *Server) handleContainerTerm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	conn, br, err := upgradeWebSocket(w, r)
+	conn, br, hijacked, err := upgradeWebSocket(w, r)
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
+		if !hijacked {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+		}
 		return
 	}
 	defer conn.Close()
@@ -51,7 +53,7 @@ func (s *Server) handleContainerTerm(w http.ResponseWriter, r *http.Request) {
 		rows = uint16(rw)
 	}
 
-	cmd := exec.CommandContext(r.Context(), "docker", args...)
+	cmd := docker.DockerRawCmd(r.Context(), dc, args...)
 	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Cols: cols, Rows: rows})
 	if err != nil {
 		_ = writeWSFrame(conn, nil, 0x1, []byte("\r\nfailed to start terminal: "+err.Error()+"\r\n"))
@@ -110,6 +112,12 @@ func (s *Server) handleContainerTerm(w http.ResponseWriter, r *http.Request) {
 						Rows uint16 `json:"rows"`
 					}
 					if json.Unmarshal(payload, &msg) == nil && msg.Type == "resize" && msg.Cols > 0 && msg.Rows > 0 {
+						if msg.Cols > 500 {
+							msg.Cols = 500
+						}
+						if msg.Rows > 200 {
+							msg.Rows = 200
+						}
 						_ = pty.Setsize(ptmx, &pty.Winsize{Cols: msg.Cols, Rows: msg.Rows})
 						continue
 					}
@@ -125,21 +133,27 @@ func (s *Server) handleContainerTerm(w http.ResponseWriter, r *http.Request) {
 	_ = writeWSFrame(conn, &writeMu, 0x8, nil)
 }
 
-func upgradeWebSocket(w http.ResponseWriter, r *http.Request) (net.Conn, *bufio.Reader, error) {
+func upgradeWebSocket(w http.ResponseWriter, r *http.Request) (net.Conn, *bufio.Reader, bool, error) {
+	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+		u, err := url.Parse(origin)
+		if err != nil || !strings.EqualFold(u.Host, r.Host) {
+			return nil, nil, false, errors.New("websocket origin mismatch")
+		}
+	}
 	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
-		return nil, nil, errors.New("expected websocket upgrade")
+		return nil, nil, false, errors.New("expected websocket upgrade")
 	}
 	key := strings.TrimSpace(r.Header.Get("Sec-WebSocket-Key"))
 	if key == "" {
-		return nil, nil, errors.New("missing Sec-WebSocket-Key")
+		return nil, nil, false, errors.New("missing Sec-WebSocket-Key")
 	}
 	hj, ok := w.(http.Hijacker)
 	if !ok {
-		return nil, nil, errors.New("websocket hijack unsupported")
+		return nil, nil, false, errors.New("websocket hijack unsupported")
 	}
 	conn, rw, err := hj.Hijack()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 	h := sha1.Sum([]byte(key + wsGUID))
 	accept := base64.StdEncoding.EncodeToString(h[:])
@@ -149,13 +163,13 @@ func upgradeWebSocket(w http.ResponseWriter, r *http.Request) (net.Conn, *bufio.
 		"Sec-WebSocket-Accept: " + accept + "\r\n\r\n"
 	if _, err := rw.WriteString(resp); err != nil {
 		_ = conn.Close()
-		return nil, nil, err
+		return nil, nil, true, err
 	}
 	if err := rw.Flush(); err != nil {
 		_ = conn.Close()
-		return nil, nil, err
+		return nil, nil, true, err
 	}
-	return conn, rw.Reader, nil
+	return conn, rw.Reader, true, nil
 }
 
 func readWSFrame(r *bufio.Reader) (byte, []byte, error) {

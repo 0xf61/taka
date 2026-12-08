@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
 	"testing"
 	"time"
 )
@@ -174,5 +175,30 @@ func TestExportFilename(t *testing.T) {
 	}, "f623033c655890833db93922100b663d6b4da5c7990801d7ae2d7834e1d93ada", now)
 	if fallback != "f623033c6558-20261208-120933.tar.gz" {
 		t.Fatalf("fallback got %q, want %q", fallback, "f623033c6558-20261208-120933.tar.gz")
+	}
+}
+
+func TestParseDiffOutputCacheOnlyPrunesParentDirs(t *testing.T) {
+	raw := []byte(`C /home
+C /home/pwnbox
+A /home/pwnbox/.cache
+A /home/pwnbox/.cache/fish/generated_completions/gh.fish
+D /home/pwnbox/old.txt
+`)
+	entries, err := parseDiffOutput(raw, false, false)
+	if err != nil {
+		t.Fatalf("parseDiffOutput: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("expected 0 entries for cache/delete-only diff, got %+v", entries)
+	}
+}
+
+func TestTerminalExecArgsUnixContext(t *testing.T) {
+	dc := Context{Name: "orbstack", Transport: TransportUnix}
+	args := TerminalExecArgs(dc, "mybox", TerminalOpts{Record: true})
+	joined := strings.Join(args, " ")
+	if !strings.HasPrefix(joined, "--context orbstack exec -it") {
+		t.Fatalf("expected --context orbstack prefix, got: %s", joined)
 	}
 }

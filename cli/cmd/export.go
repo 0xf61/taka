@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/0xf61/taka/cli/docker"
@@ -17,7 +18,7 @@ func runExport(ctx context.Context, explicitCtx string, args []string) error {
 	targetPath := fs.String("path", "", "specific container path to export instead of overlayfs diff")
 	allDiff := fs.Bool("all", false, "include all changed container paths (not only /root, /home, /workspace)")
 	includeCache := fs.Bool("include-cache", false, "include ~/.cache directories in diff exports")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlagsInterspersed(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() < 1 {
@@ -32,21 +33,34 @@ func runExport(ctx context.Context, explicitCtx string, args []string) error {
 	if dest == "" {
 		dest = docker.ExportFilename(ctx, client, id, time.Now())
 	}
-	f, err := os.Create(dest)
+	tmp, err := os.CreateTemp(filepath.Dir(dest), ".taka-export-*")
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = tmp.Close()
+			_ = os.Remove(tmpName)
+		}
+	}()
 
 	opts := docker.ExportOptions{
 		TargetPath:   *targetPath,
 		AllDiff:      *allDiff,
 		IncludeCache: *includeCache,
 	}
-	if err := docker.ExportContainerArchive(ctx, dc, id, opts, f); err != nil {
-		_ = os.Remove(dest)
+	if err := docker.ExportContainerArchive(ctx, dc, id, opts, tmp); err != nil {
 		return err
 	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, dest); err != nil {
+		return err
+	}
+	cleanup = false
 	fmt.Println(dest)
 	return nil
 }
@@ -54,7 +68,7 @@ func runExport(ctx context.Context, explicitCtx string, args []string) error {
 func runImport(ctx context.Context, explicitCtx string, args []string) error {
 	fs := flag.NewFlagSet("import", flag.ContinueOnError)
 	destPath := fs.String("dest", "/", "destination path inside container")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlagsInterspersed(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() < 2 {

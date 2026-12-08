@@ -2,10 +2,10 @@ package docker
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"os/exec"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,16 +21,21 @@ func newCLIClient(contextName string) *cliClient {
 }
 
 func (c *cliClient) run(ctx context.Context, args ...string) ([]byte, error) {
-	full := make([]string, 0, len(args)+2)
-	if c.contextName != "" && c.contextName != "env" {
-		full = append(full, "--context", c.contextName)
+	cmd := dockerCmd(ctx, Context{Name: c.contextName}, args...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = strings.TrimSpace(stdout.String())
+		}
+		if msg == "" {
+			msg = err.Error()
+		}
+		return stdout.Bytes(), fmt.Errorf("docker %s: %s", strings.Join(args, " "), msg)
 	}
-	full = append(full, args...)
-	out, err := exec.CommandContext(ctx, "docker", full...).CombinedOutput()
-	if err != nil {
-		return out, fmt.Errorf("docker %s: %s", strings.Join(args, " "), strings.TrimSpace(string(out)))
-	}
-	return out, nil
+	return stdout.Bytes(), nil
 }
 
 func (c *cliClient) Ping(ctx context.Context) (string, error) {
@@ -50,7 +55,7 @@ func (c *cliClient) ListContainers(ctx context.Context, all bool) ([]Container, 
 	if err != nil {
 		return nil, err
 	}
-	var list []Container
+	list := make([]Container, 0)
 	sc := bufio.NewScanner(strings.NewReader(string(out)))
 	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
 	for sc.Scan() {
@@ -256,7 +261,7 @@ func (c *cliClient) ListNetworks(ctx context.Context) ([]Network, error) {
 		}
 	}
 	if len(ids) == 0 {
-		return nil, nil
+		return make([]Network, 0), nil
 	}
 	inspectOut, err := c.run(ctx, append([]string{"network", "inspect"}, ids...)...)
 	if err != nil {
@@ -332,7 +337,7 @@ func (c *cliClient) ListImages(ctx context.Context) ([]Image, error) {
 	if err != nil {
 		return nil, err
 	}
-	var list []Image
+	list := make([]Image, 0)
 	sc := bufio.NewScanner(strings.NewReader(string(out)))
 	for sc.Scan() {
 		var row struct {
@@ -361,12 +366,7 @@ func (c *cliClient) Events(ctx context.Context) (<-chan Event, <-chan error) {
 	go func() {
 		defer close(evCh)
 		defer close(errCh)
-		args := []string{}
-		if c.contextName != "" && c.contextName != "env" {
-			args = append(args, "--context", c.contextName)
-		}
-		args = append(args, "events", "--format", "{{json .}}")
-		cmd := exec.CommandContext(ctx, "docker", args...)
+		cmd := dockerCmd(ctx, Context{Name: c.contextName}, "events", "--format", "{{json .}}")
 		cmd.WaitDelay = 2 * time.Second
 		stdout, err := cmd.StdoutPipe()
 		if err != nil {

@@ -218,10 +218,7 @@ type TerminalOpts struct {
 // terminal, dropping to pwnbox when present and wrapping tmux with asciinema
 // when Record is true.
 func TerminalExecArgs(dc Context, containerID string, opts TerminalOpts) []string {
-	var args []string
-	if dc.Transport == TransportCLI && dc.Name != "" && dc.Name != "env" {
-		args = append(args, "--context", dc.Name)
-	}
+	args := contextPrefixArgs(dc)
 	if opts.Raw {
 		shell := opts.Shell
 		if shell == "" {
@@ -236,17 +233,14 @@ func TerminalExecArgs(dc Context, containerID string, opts TerminalOpts) []strin
 	if opts.Record {
 		innerScript = `if command -v asciinema >/dev/null 2>&1 && command -v tmux >/dev/null 2>&1; then
   cast_dir="$HOME/.taka-casts"
-  mkdir -p "$cast_dir" 2>/dev/null || true
-  host=$(hostname 2>/dev/null || echo taka)
-  day=$(date +%Y%m%d)
-  n=1
-  while :; do
-    cast="$cast_dir/${host}-${day}-${n}.cast"
-    [ ! -e "$cast" ] && break
-    n=$((n + 1))
-  done
-  exec asciinema rec -i 1 -c "tmux -2u new-session -A -s taka" "$cast"
-elif command -v tmux >/dev/null 2>&1; then
+  if mkdir -p "$cast_dir" 2>/dev/null && [ -w "$cast_dir" ]; then
+    host=$(hostname 2>/dev/null || echo taka)
+    ts=$(date +%Y%m%d-%H%M%S)
+    cast="$cast_dir/${host}-${ts}-$$.cast"
+    exec asciinema rec -i 1 -c "tmux -2u new-session -A -s taka" "$cast"
+  fi
+fi
+if command -v tmux >/dev/null 2>&1; then
   exec tmux -2u new-session -A -s taka
 elif command -v fish >/dev/null 2>&1; then
   exec fish
@@ -269,7 +263,10 @@ fi`
 
 	shellScript := `if [ "$(id -u)" = "0" ] && id -u pwnbox >/dev/null 2>&1; then
   export HOME=/home/pwnbox
-  cd /home/pwnbox 2>/dev/null || true
+  cwd=$(pwd 2>/dev/null || echo /)
+  if [ "$cwd" = "/" ] || [ "$cwd" = "/root" ] || ! su -s /bin/sh pwnbox -c "test -r '$cwd' && test -x '$cwd'" 2>/dev/null; then
+    cd /home/pwnbox 2>/dev/null || true
+  fi
   exec su -s /bin/sh pwnbox -c "$1"
 fi
 eval "$1"`
@@ -292,7 +289,7 @@ func ExecInteractive(ctx context.Context, dc Context, containerID string, opts T
 		}
 	}
 	args := TerminalExecArgs(dc, containerID, opts)
-	cmd := exec.CommandContext(ctx, "docker", args...)
+	cmd := dockerRawCmd(ctx, dc, args...)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
@@ -336,4 +333,33 @@ func contextPrefixArgs(dc Context) []string {
 		return nil
 	}
 	return []string{"--context", dc.Name}
+}
+
+func dockerCmd(ctx context.Context, dc Context, args ...string) *exec.Cmd {
+	prefix := contextPrefixArgs(dc)
+	full := make([]string, 0, len(prefix)+len(args))
+	full = append(full, prefix...)
+	full = append(full, args...)
+	return dockerRawCmd(ctx, dc, full...)
+}
+
+// DockerRawCmd builds an *exec.Cmd for `docker` with pre-built args and strips
+// DOCKER_HOST/DOCKER_CONTEXT when targeting a named context.
+func DockerRawCmd(ctx context.Context, dc Context, fullArgs ...string) *exec.Cmd {
+	return dockerRawCmd(ctx, dc, fullArgs...)
+}
+
+func dockerRawCmd(ctx context.Context, dc Context, fullArgs ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "docker", fullArgs...)
+	if dc.Name != "" && dc.Name != "env" {
+		env := make([]string, 0, len(os.Environ()))
+		for _, kv := range os.Environ() {
+			if strings.HasPrefix(kv, "DOCKER_HOST=") || strings.HasPrefix(kv, "DOCKER_CONTEXT=") {
+				continue
+			}
+			env = append(env, kv)
+		}
+		cmd.Env = env
+	}
+	return cmd
 }

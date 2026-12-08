@@ -10,8 +10,8 @@ Most containerized pentest suites and browser-VDI stacks (such as Kasm-based des
 
 | Feature | Taka (`pwnbox` / `kali` / `arch` / `alpine`) | Heavyweight Alternatives (Kasm, VDI & monolithic suites) |
 | :--- | :--- | :--- |
-| **Full `pwnbox` image size** | **~10.1 GB** on disk (smaller `kali`/`arch`/`alpine` presets) | **25–45+ GB** monolithic images |
-| **Web UI & Terminal** | Single static Go binary (`taka ui`) + [Tuxee](https://github.com/agent0ai/tuxee) (no X11/VNC desktop) | Heavy Xorg / XFCE / KasmVNC / browser streaming layers |
+| **Full `pwnbox` image size** | **~10.1 GB** on disk (smaller `kali`/`arch`/`alpine` presets) | **15–35+ GB** on disk (VDI / full monolithic suites) |
+| **Web UI & Terminal** | Single static Go binary (`taka ui`) + [Tuxee](https://github.com/agent0ai/tuxee) (no full Xorg/XFCE desktop) | Heavy Xorg / XFCE / KasmVNC / browser streaming layers |
 | **Session Recording** | Automatic `asciinema` + `tmux` recording in WebUI & `taka sh` | Manual setup or no built-in cast capture |
 | **Container Backup / Export** | Smart overlayfs diff export (`<name>-<date>.tar.gz`, excludes `.cache`) | Full multi-GB image/volume dumps |
 | **Multi-Host & Tunnels** | Built-in Docker context switcher & live port forwarding in WebUI | Separate SSH/Docker wrapper scripts |
@@ -76,7 +76,7 @@ taka import mybox mybox-20261208-120933.tar.gz
 
 | Preset | Image | Notes |
 | :--- | :--- | :--- |
-| `pwnbox` | `ghcr.io/0xf61/taka:pwnbox` | Kali-based security research box with Tuxee on `:1337`, `tmux`, `asciinema`, `fish`, `netexec`, `impacket`, `bloodhound-ce`, `nuclei`, `sqlmap`, `metasploit`, `chisel`, `ligolo-ng`, `gh`, `iz`, and recon tools (`assetfinder`, `waybackurls`, `gau`, `httprobe`, `gf`, `meg`, `qsreplace`). |
+| `pwnbox` | `ghcr.io/0xf61/taka:pwnbox` | Kali-based security research box with Tuxee on `:1337`, `tmux`, `asciinema`, `fish`, `netexec`, `impacket`, `bloodyad`, `certipy-ad`, `coercer`, `kerbrute`, `nuclei`, `sqlmap`, `metasploit`, `chisel`, `ligolo-ng`, `gh`, `iz`, and recon tools (`assetfinder`, `waybackurls`, `gau`, `httprobe`, `gf`, `meg`, `qsreplace`). |
 | `kali` | `ghcr.io/0xf61/taka:kali` | Lean Kali rolling container with `fish`, `tmux`, `asciinema`, `lazygit`, and `netbird`. |
 | `arch` | `ghcr.io/0xf61/taka:arch` | Arch Linux dev container with `fish`, `tmux`, `asciinema`, Go, Rust, and Node. |
 | `alpine` | `ghcr.io/0xf61/taka:alpine` | Minimal Alpine container with `fish`, `tmux`, `asciinema`, Neovim (LazyVim), Go, Rust, and Node. |
@@ -91,4 +91,4 @@ docker run -d --name pwnbox --hostname pwnbox \
   ghcr.io/0xf61/taka:pwnbox
 ```
 
-Tuxee listens on port `1337` (credentials: `pwnbox` / `pwnbox` or `root`).
+Tuxee listens on port `1337` (credentials: `pwnbox` / `pwnbox`).

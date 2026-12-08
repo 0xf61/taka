@@ -102,10 +102,10 @@ func ExportContainerArchive(ctx context.Context, dc Context, id string, opts Exp
 		input.WriteByte('\n')
 	}
 
-	args := append(contextPrefixArgs(dc), "exec", "-i", id, "sh", "-c",
-		`while IFS= read -r p; do [ -e "/$p" ] && [ ! -d "/$p" ] && printf '%s\n' "$p"; done | tar -C / -czf - -T -`,
-	)
-	cmd := exec.CommandContext(ctx, "docker", args...)
+	args := []string{"exec", "-i", id, "sh", "-c",
+		`while IFS= read -r p; do [ -L "/$p" ] || { [ -e "/$p" ] && [ ! -d "/$p" ]; } && printf '%s\n' "$p"; done | tar -C / -czf - -T -`,
+	}
+	cmd := dockerCmd(ctx, dc, args...)
 	cmd.Stdin = &input
 	cmd.Stdout = w
 	var stderr bytes.Buffer
@@ -178,8 +178,7 @@ func validateContainerPath(p string) error {
 }
 
 func copyPathAsTarGz(ctx context.Context, dc Context, id, path string, w io.Writer) error {
-	args := append(contextPrefixArgs(dc), "cp", id+":"+path, "-")
-	cmd := exec.CommandContext(ctx, "docker", args...)
+	cmd := dockerCmd(ctx, dc, "cp", id+":"+path, "-")
 	gz := gzip.NewWriter(w)
 	cmd.Stdout = gz
 	var stderr bytes.Buffer
@@ -238,8 +237,9 @@ func topLevelRoot(p string) string {
 }
 
 func copyFilteredRootToTar(ctx context.Context, dc Context, id, root string, wanted map[string]bool, tw *tar.Writer) error {
-	args := append(contextPrefixArgs(dc), "cp", id+":"+root, "-")
-	cmd := exec.CommandContext(ctx, "docker", args...)
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := dockerCmd(cctx, dc, "cp", id+":"+root, "-")
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return err
@@ -257,6 +257,8 @@ func copyFilteredRootToTar(ctx context.Context, dc Context, id, root string, wan
 			break
 		}
 		if err != nil {
+			cancel()
+			_ = stdout.Close()
 			_ = cmd.Wait()
 			return fmt.Errorf("docker cp %s: %w", root, err)
 		}
@@ -269,12 +271,25 @@ func copyFilteredRootToTar(ctx context.Context, dc Context, id, root string, wan
 		}
 		outHdr := *hdr
 		outHdr.Name = strings.TrimPrefix(clean, "/")
+		if len(outHdr.PAXRecords) > 0 {
+			pax := make(map[string]string, len(outHdr.PAXRecords))
+			for k, v := range outHdr.PAXRecords {
+				if k != "path" {
+					pax[k] = v
+				}
+			}
+			outHdr.PAXRecords = pax
+		}
 		if err := tw.WriteHeader(&outHdr); err != nil {
+			cancel()
+			_ = stdout.Close()
 			_ = cmd.Wait()
 			return err
 		}
 		if hdr.Size > 0 {
 			if _, err := io.Copy(tw, tr); err != nil {
+				cancel()
+				_ = stdout.Close()
 				_ = cmd.Wait()
 				return err
 			}
@@ -291,8 +306,7 @@ func copyFilteredRootToTar(ctx context.Context, dc Context, id, root string, wan
 }
 
 func isContainerRunning(ctx context.Context, dc Context, id string) (bool, error) {
-	args := append(contextPrefixArgs(dc), "inspect", "-f", "{{.State.Running}}", id)
-	out, err := exec.CommandContext(ctx, "docker", args...).Output()
+	out, err := dockerCmd(ctx, dc, "inspect", "-f", "{{.State.Running}}", id).Output()
 	if err != nil {
 		return false, err
 	}
@@ -321,8 +335,7 @@ func isCachePath(p string) bool {
 }
 
 func containerDiffEntries(ctx context.Context, dc Context, id string, allDiff, includeCache bool) ([]diffEntry, error) {
-	args := append(contextPrefixArgs(dc), "diff", id)
-	out, err := exec.CommandContext(ctx, "docker", args...).CombinedOutput()
+	out, err := dockerCmd(ctx, dc, "diff", id).CombinedOutput()
 	if err != nil {
 		return nil, fmt.Errorf("docker diff: %s", strings.TrimSpace(string(out)))
 	}
@@ -330,7 +343,16 @@ func containerDiffEntries(ctx context.Context, dc Context, id string, allDiff, i
 }
 
 func parseDiffOutput(out []byte, allDiff, includeCache bool) ([]diffEntry, error) {
-	var entries []diffEntry
+	var raw []diffEntry
+	filteredParents := make(map[string]bool)
+	markAncestors := func(p string) {
+		for idx := len(p) - 1; idx > 0; idx-- {
+			if p[idx] == '/' {
+				filteredParents[p[:idx]] = true
+			}
+		}
+	}
+
 	sc := bufio.NewScanner(bytes.NewReader(out))
 	for sc.Scan() {
 		line := sc.Text()
@@ -338,28 +360,59 @@ func parseDiffOutput(out []byte, allDiff, includeCache bool) ([]diffEntry, error
 			continue
 		}
 		kind := line[0]
-		if kind != 'A' && kind != 'C' {
-			continue
-		}
 		p := strings.TrimSpace(line[2:])
 		if p == "" || strings.ContainsAny(p, "\x00\n\r") {
 			continue
 		}
+		if kind != 'A' && kind != 'C' {
+			markAncestors(p)
+			continue
+		}
 		if !includeCache && isCachePath(p) {
+			markAncestors(p)
 			continue
 		}
 		if allDiff {
 			if hasAnyPrefix(p+"/", noisyDiffPrefixes) {
+				markAncestors(p)
 				continue
 			}
-			entries = append(entries, diffEntry{kind: kind, path: p})
+			raw = append(raw, diffEntry{kind: kind, path: p})
 			continue
 		}
 		if hasAnyPrefix(p+"/", defaultExportPrefixes) {
-			entries = append(entries, diffEntry{kind: kind, path: p})
+			raw = append(raw, diffEntry{kind: kind, path: p})
 		}
 	}
-	return entries, sc.Err()
+	if err := sc.Err(); err != nil {
+		return nil, err
+	}
+
+	// Prune C parent directories that only existed because of filtered-out children (e.g. .cache or D).
+	for {
+		hasKeptChild := make(map[string]bool, len(raw))
+		for _, e := range raw {
+			for idx := len(e.path) - 1; idx > 0; idx-- {
+				if e.path[idx] == '/' {
+					hasKeptChild[e.path[:idx]] = true
+				}
+			}
+		}
+		kept := make([]diffEntry, 0, len(raw))
+		removed := false
+		for _, e := range raw {
+			if e.kind == 'C' && filteredParents[e.path] && !hasKeptChild[e.path] {
+				removed = true
+				continue
+			}
+			kept = append(kept, e)
+		}
+		raw = kept
+		if !removed {
+			break
+		}
+	}
+	return raw, nil
 }
 
 // SummarizeContainerDiff returns a human-readable list of changed/added paths
@@ -392,7 +445,7 @@ func SummarizeContainerDiff(ctx context.Context, dc Context, id string, allDiff,
 	})
 
 	seen := map[string]bool{}
-	var out []string
+	out := make([]string, 0)
 	for _, e := range entries {
 		if hasAnyPrefix(e.path, addedDirPrefixes) {
 			continue
