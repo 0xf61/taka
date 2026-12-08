@@ -19,6 +19,7 @@ LABEL org.opencontainers.image.description="Dev container with security research
 # Base Requirements for working with lazyvim
 RUN apt -y update && apt -y upgrade && \
   DEBIAN_FRONTEND=noninteractive apt -yq install \
+  asciinema \
   curl \
   fd-find \
   fish \

@@ -7,6 +7,7 @@ LABEL org.opencontainers.image.description="Dev container with security research
 # Base Requirements for working with lazyvim
 RUN apk add \
   alpine-sdk \
+  asciinema \
   bash \
   curl \
   fd \
