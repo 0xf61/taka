@@ -14,6 +14,7 @@ var (
 	reImage   = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:/@-]{0,254}$`)
 	reShell   = regexp.MustCompile(`^/[a-zA-Z0-9/_.-]{1,127}$`)
 	reDriver  = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,31}$`)
+	reEnvName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
 )
 
 // ValidateName ensures container/network names cannot trigger flag injection.
@@ -52,6 +53,14 @@ func ValidateShell(s string) error {
 func ValidateDriver(s string) error {
 	if !reDriver.MatchString(s) {
 		return errors.New("invalid network driver")
+	}
+	return nil
+}
+
+// ValidateEnvName validates a shell environment variable name (no values allowed).
+func ValidateEnvName(s string) error {
+	if !reEnvName.MatchString(s) {
+		return errors.New("invalid environment variable name")
 	}
 	return nil
 }

@@ -429,6 +429,10 @@ func (u *unixClient) ListNetworks(ctx context.Context) ([]Network, error) {
 	if err != nil {
 		return nil, err
 	}
+	return parseNetworksJSON(data)
+}
+
+func parseNetworksJSON(data []byte) ([]Network, error) {
 	var raw []struct {
 		ID       string `json:"Id"`
 		Name     string `json:"Name"`
@@ -451,8 +455,11 @@ func (u *unixClient) ListNetworks(ctx context.Context) ([]Network, error) {
 	out := make([]Network, 0, len(raw))
 	for _, n := range raw {
 		subnet := ""
-		if len(n.IPAM.Config) > 0 {
-			subnet = n.IPAM.Config[0].Subnet
+		for _, cfg := range n.IPAM.Config {
+			if cfg.Subnet != "" {
+				subnet = cfg.Subnet
+				break
+			}
 		}
 		conts := make(map[string]string, len(n.Containers))
 		for cid, c := range n.Containers {

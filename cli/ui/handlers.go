@@ -1,12 +1,20 @@
 package ui
 
 import (
+	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/0xf61/taka/cli/auth"
@@ -59,15 +67,47 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+type contextView struct {
+	docker.Context
+	Online     *bool  `json:"online,omitempty"`
+	APIVersion string `json:"api_version,omitempty"`
+	Error      string `json:"error,omitempty"`
+}
+
 func (s *Server) handleContexts(w http.ResponseWriter, r *http.Request) {
 	list, active, err := docker.DiscoverContexts(s.defaultContext())
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	views := make([]contextView, len(list))
+	for i, c := range list {
+		views[i] = contextView{Context: c}
+	}
+	if r.URL.Query().Get("probe") == "1" {
+		pctx, cancel := context.WithTimeout(r.Context(), 1200*time.Millisecond)
+		defer cancel()
+		var wg sync.WaitGroup
+		for i := range views {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				ver, perr := docker.NewClient(views[idx].Context).Ping(pctx)
+				ok := perr == nil
+				views[idx].Online = &ok
+				if ok && ver != "" {
+					views[idx].APIVersion = ver
+				}
+				if perr != nil {
+					views[idx].Error = perr.Error()
+				}
+			}(i)
+		}
+		wg.Wait()
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"active":   active.Name,
-		"contexts": list,
+		"contexts": views,
 	})
 }
 
@@ -83,12 +123,14 @@ func (s *Server) handleSetActiveContext(w http.ResponseWriter, r *http.Request) 
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	s.setDefaultContext(body.Name)
+	if s.defaultContext() != "" {
+		s.setDefaultContext(body.Name)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"active": body.Name})
 }
 
 func (s *Server) handleListContainers(w http.ResponseWriter, r *http.Request) {
-	client, _, err := s.dockerClient(r)
+	client, dc, err := s.dockerClient(r)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
@@ -102,11 +144,14 @@ func (s *Server) handleListContainers(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	for i := range list {
+		populateContainerURLs(r, dc, &list[i])
+	}
 	writeJSON(w, http.StatusOK, list)
 }
 
 func (s *Server) handleCreateContainer(w http.ResponseWriter, r *http.Request) {
-	_, dc, err := s.dockerClient(r)
+	client, dc, err := s.dockerClient(r)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
@@ -118,8 +163,15 @@ func (s *Server) handleCreateContainer(w http.ResponseWriter, r *http.Request) {
 	}
 	spec.Detach = true
 	isPwnbox := spec.Preset == "pwnbox" || (spec.Preset == "" && spec.Image == "") || strings.HasSuffix(spec.Image, ":pwnbox")
-	if spec.Port == 0 && isPwnbox && dc.Transport == docker.TransportUnix {
-		spec.Port = docker.FindFreePort(1337)
+	if spec.Port == 0 && isPwnbox {
+		if dc.Transport == docker.TransportUnix {
+			spec.Port = docker.FindFreePort(1337)
+		} else {
+			spec.Port = findRemoteFreePort(r.Context(), client, 1337)
+		}
+	}
+	if spec.BindHost == "" && (!s.loopback || dc.Transport != docker.TransportUnix) {
+		spec.BindHost = "0.0.0.0"
 	}
 	if len(spec.Wordlists) == 0 && len(s.opts.Config.Wordlists) > 0 {
 		spec.Wordlists = s.opts.Config.Wordlists
@@ -132,8 +184,27 @@ func (s *Server) handleCreateContainer(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, map[string]any{"id": id, "port": spec.Port})
 }
 
+func findRemoteFreePort(ctx context.Context, client docker.Client, start int) int {
+	used := map[int]bool{}
+	if list, err := client.ListContainers(ctx, true); err == nil {
+		for _, c := range list {
+			for _, p := range c.Ports {
+				if p.PublicPort > 0 {
+					used[p.PublicPort] = true
+				}
+			}
+		}
+	}
+	for p := start; p < start+100; p++ {
+		if !used[p] {
+			return p
+		}
+	}
+	return start
+}
+
 func (s *Server) handleInspectContainer(w http.ResponseWriter, r *http.Request) {
-	client, _, err := s.dockerClient(r)
+	client, dc, err := s.dockerClient(r)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
@@ -143,6 +214,7 @@ func (s *Server) handleInspectContainer(w http.ResponseWriter, r *http.Request) 
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	populateContainerURLs(r, dc, &detail.Container)
 	writeJSON(w, http.StatusOK, detail)
 }
 
@@ -173,6 +245,80 @@ func (s *Server) handleContainerLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"lines": lines})
+}
+
+func (s *Server) handleContainerDiff(w http.ResponseWriter, r *http.Request) {
+	_, dc, err := s.dockerClient(r)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	allDiff := r.URL.Query().Get("all") == "1"
+	includeCache := r.URL.Query().Get("include_cache") == "1"
+	paths, err := docker.SummarizeContainerDiff(r.Context(), dc, r.PathValue("id"), allDiff, includeCache)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"paths": paths})
+}
+
+func (s *Server) handleExportContainer(w http.ResponseWriter, r *http.Request) {
+	client, dc, err := s.dockerClient(r)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	id := r.PathValue("id")
+	if err := docker.ValidateName(id); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	targetPath := strings.TrimSpace(r.URL.Query().Get("path"))
+	allDiff := r.URL.Query().Get("all") == "1"
+	includeCache := r.URL.Query().Get("include_cache") == "1"
+
+	if targetPath == "" {
+		paths, err := docker.SummarizeContainerDiff(r.Context(), dc, id, allDiff, includeCache)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if len(paths) == 0 {
+			writeJSONError(w, http.StatusNotFound, "no changed files found in container diff")
+			return
+		}
+	}
+
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(10 * time.Minute))
+	filename := docker.ExportFilename(r.Context(), client, id, time.Now())
+	w.Header().Set("Content-Type", "application/gzip")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	opts := docker.ExportOptions{
+		TargetPath:   targetPath,
+		AllDiff:      allDiff,
+		IncludeCache: includeCache,
+	}
+	if err := docker.ExportContainerArchive(r.Context(), dc, id, opts, w); err != nil {
+		// Headers may already be sent if streaming started; best-effort log/error
+		_, _ = fmt.Fprintf(w, "\nexport error: %v\n", err)
+	}
+}
+
+func (s *Server) handleImportContainer(w http.ResponseWriter, r *http.Request) {
+	_, dc, err := s.dockerClient(r)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	id := r.PathValue("id")
+	dest := strings.TrimSpace(r.URL.Query().Get("dest"))
+	defer r.Body.Close()
+	if err := docker.ImportContainerArchive(r.Context(), dc, id, dest, io.LimitReader(r.Body, 512<<20)); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) handleStartContainer(w http.ResponseWriter, r *http.Request) {
@@ -317,6 +463,7 @@ func (s *Server) handleListImages(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
+	sortImagesForTaka(imgs)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"images":  imgs,
 		"presets": []string{"pwnbox", "kali", "arch", "alpine"},
@@ -378,15 +525,27 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		daemonOK = true
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"version":     version.Version,
-		"commit":      version.Commit,
-		"bind":        s.opts.Bind,
-		"auth":        !s.opts.NoAuth,
-		"context":     dc,
-		"api_version": apiVer,
-		"daemon_ok":   daemonOK,
-		"wordlists":   s.opts.Config.Wordlists,
+		"version":       version.Version,
+		"commit":        version.Commit,
+		"bind":          s.opts.Bind,
+		"auth":          !s.opts.NoAuth,
+		"context":       dc,
+		"api_version":   apiVer,
+		"daemon_ok":     daemonOK,
+		"wordlists":     s.opts.Config.Wordlists,
+		"host_env_keys": hostEnvKeys(),
 	})
+}
+
+func hostEnvKeys() []string {
+	var keys []string
+	for _, kv := range os.Environ() {
+		if k, _, ok := strings.Cut(kv, "="); ok && k != "" {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 func decodeJSON(r *http.Request, dst any) error {
@@ -403,4 +562,111 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func writeJSONError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+var sshHostCache sync.Map // map[string]string
+
+func populateContainerURLs(r *http.Request, dc docker.Context, c *docker.Container) {
+	for i := range c.Ports {
+		if c.Ports[i].PublicPort > 0 {
+			c.Ports[i].URL = resolvePortURL(r, dc, c.Ports[i])
+			if c.Ports[i].PrivatePort == 1337 {
+				c.TuxeeURL = c.Ports[i].URL
+			}
+		}
+	}
+}
+
+func resolveTuxeeURL(r *http.Request, dc docker.Context, ports []docker.PortBinding) string {
+	for _, p := range ports {
+		if p.PrivatePort == 1337 && p.PublicPort > 0 {
+			return resolvePortURL(r, dc, p)
+		}
+	}
+	return ""
+}
+
+func resolvePortURL(r *http.Request, dc docker.Context, p docker.PortBinding) string {
+	if p.PublicPort <= 0 {
+		return ""
+	}
+	hostIP := strings.Trim(strings.TrimSpace(p.HostIP), "[]")
+	host := ""
+	switch hostIP {
+	case "", "0.0.0.0", "::", "127.0.0.1", "::1":
+		switch {
+		case strings.HasPrefix(dc.Host, "ssh://"):
+			if u, err := url.Parse(dc.Host); err == nil && u.Hostname() != "" {
+				host = resolveSSHHostname(r.Context(), u.Hostname())
+			}
+		case strings.HasPrefix(dc.Host, "tcp://"), strings.HasPrefix(dc.Host, "http://"), strings.HasPrefix(dc.Host, "https://"):
+			if u, err := url.Parse(dc.Host); err == nil && u.Hostname() != "" {
+				host = u.Hostname()
+			}
+		default:
+			host = requestHostname(r)
+		}
+	default:
+		host = hostIP
+	}
+	if host == "" {
+		host = "127.0.0.1"
+	}
+	return "http://" + net.JoinHostPort(host, strconv.Itoa(p.PublicPort))
+}
+
+func requestHostname(r *http.Request) string {
+	if r == nil || r.Host == "" {
+		return ""
+	}
+	if h, _, err := net.SplitHostPort(r.Host); err == nil {
+		return strings.Trim(h, "[]")
+	}
+	return strings.Trim(r.Host, "[]")
+}
+
+func resolveSSHHostname(ctx context.Context, target string) string {
+	if cached, ok := sshHostCache.Load(target); ok {
+		return cached.(string)
+	}
+	resolved := target
+	tctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(tctx, "ssh", "-G", "--", target).Output()
+	if err == nil {
+		sc := bufio.NewScanner(strings.NewReader(string(out)))
+		for sc.Scan() {
+			line := sc.Text()
+			if rest, ok := strings.CutPrefix(line, "hostname "); ok {
+				if h := strings.TrimSpace(rest); h != "" {
+					resolved = h
+				}
+				break
+			}
+		}
+	}
+	sshHostCache.Store(target, resolved)
+	return resolved
+}
+
+func imageSortRank(img docker.Image) int {
+	best := 2
+	for _, tag := range img.Tags {
+		low := strings.ToLower(tag)
+		if strings.HasPrefix(low, "taka-") {
+			return 0
+		}
+		if strings.HasPrefix(low, docker.RegistryPrefix) || strings.HasPrefix(low, "taka:") {
+			if best > 1 {
+				best = 1
+			}
+		}
+	}
+	return best
+}
+
+func sortImagesForTaka(imgs []docker.Image) {
+	sort.SliceStable(imgs, func(i, j int) bool {
+		return imageSortRank(imgs[i]) < imageSortRank(imgs[j])
+	})
 }

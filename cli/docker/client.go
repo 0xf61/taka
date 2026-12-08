@@ -162,7 +162,19 @@ func appendRuntimeArgs(args []string, spec RunSpec) ([]string, error) {
 		args = append(args, "--cap-add=NET_ADMIN", "--device=/dev/net/tun:/dev/net/tun")
 	}
 	if spec.Port > 0 && spec.Port <= 65535 {
-		args = append(args, "-p", fmt.Sprintf("127.0.0.1:%d:1337", spec.Port))
+		bindHost := "127.0.0.1"
+		if net.ParseIP(spec.BindHost) != nil {
+			bindHost = spec.BindHost
+		}
+		args = append(args, "-p", fmt.Sprintf("%s:%d:1337", bindHost, spec.Port))
+	}
+	for _, envName := range spec.Env {
+		if err := ValidateEnvName(envName); err != nil {
+			return nil, err
+		}
+		if _, ok := os.LookupEnv(envName); ok {
+			args = append(args, "-e", envName)
+		}
 	}
 	return args, nil
 }
@@ -195,20 +207,91 @@ func resolveSpecImage(spec RunSpec) (string, string, error) {
 	return ResolveImage(spec.Preset)
 }
 
+// TerminalOpts configures an interactive container terminal session.
+type TerminalOpts struct {
+	Record bool
+	Raw    bool
+	Shell  string
+}
+
+// TerminalExecArgs builds `docker exec` arguments for an interactive container
+// terminal, dropping to pwnbox when present and wrapping tmux with asciinema
+// when Record is true.
+func TerminalExecArgs(dc Context, containerID string, opts TerminalOpts) []string {
+	var args []string
+	if dc.Transport == TransportCLI && dc.Name != "" && dc.Name != "env" {
+		args = append(args, "--context", dc.Name)
+	}
+	if opts.Raw {
+		shell := opts.Shell
+		if shell == "" {
+			shell = "/usr/bin/fish"
+		}
+		return append(args, "exec", "-it", "-e", "TERM=xterm-256color", containerID, "sh", "-c",
+			`if [ -x "$1" ]; then exec "$1"; elif command -v fish >/dev/null 2>&1; then exec fish; elif command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi`,
+			"_", shell)
+	}
+
+	var innerScript string
+	if opts.Record {
+		innerScript = `if command -v asciinema >/dev/null 2>&1 && command -v tmux >/dev/null 2>&1; then
+  cast_dir="$HOME/.taka-casts"
+  mkdir -p "$cast_dir" 2>/dev/null || true
+  host=$(hostname 2>/dev/null || echo taka)
+  day=$(date +%Y%m%d)
+  n=1
+  while :; do
+    cast="$cast_dir/${host}-${day}-${n}.cast"
+    [ ! -e "$cast" ] && break
+    n=$((n + 1))
+  done
+  exec asciinema rec -i 1 -c "tmux -2u new-session -A -s taka" "$cast"
+elif command -v tmux >/dev/null 2>&1; then
+  exec tmux -2u new-session -A -s taka
+elif command -v fish >/dev/null 2>&1; then
+  exec fish
+elif command -v bash >/dev/null 2>&1; then
+  exec bash
+else
+  exec sh
+fi`
+	} else {
+		innerScript = `if command -v tmux >/dev/null 2>&1; then
+  exec tmux -2u new-session -A -s taka
+elif command -v fish >/dev/null 2>&1; then
+  exec fish
+elif command -v bash >/dev/null 2>&1; then
+  exec bash
+else
+  exec sh
+fi`
+	}
+
+	shellScript := `if [ "$(id -u)" = "0" ] && id -u pwnbox >/dev/null 2>&1; then
+  export HOME=/home/pwnbox
+  cd /home/pwnbox 2>/dev/null || true
+  exec su -s /bin/sh pwnbox -c "$1"
+fi
+eval "$1"`
+
+	return append(args, "exec", "-it", "-e", "TERM=xterm-256color", containerID, "sh", "-c", shellScript, "taka-term", innerScript)
+}
+
 // ExecInteractive attaches an interactive shell inside a running container.
-func ExecInteractive(ctx context.Context, dc Context, containerID, shell string) error {
+func ExecInteractive(ctx context.Context, dc Context, containerID string, opts TerminalOpts) error {
 	if err := ValidateName(containerID); err != nil {
 		return err
 	}
-	if shell == "" {
-		shell = "/usr/bin/fish"
+	if opts.Raw {
+		shell := opts.Shell
+		if shell == "" {
+			shell = "/usr/bin/fish"
+		}
+		if err := ValidateShell(shell); err != nil {
+			return err
+		}
 	}
-	if err := ValidateShell(shell); err != nil {
-		return err
-	}
-	args := append(contextPrefixArgs(dc), "exec", "-it", containerID, "sh", "-c",
-		`if [ -x "$1" ]; then exec "$1"; elif command -v fish >/dev/null 2>&1; then exec fish; elif command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi`,
-		"_", shell)
+	args := TerminalExecArgs(dc, containerID, opts)
 	cmd := exec.CommandContext(ctx, "docker", args...)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout

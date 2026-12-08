@@ -156,6 +156,7 @@ RUN apt-get update && \
     sqlmap \
     sudo \
     tmux \
+    asciinema \
     tini \
     tshark \
     x11-xkb-utils \
@@ -273,7 +274,7 @@ RUN ln -sf /usr/local/lib/tuxee/tuxee /usr/local/bin/tuxee && \
     mkdir -p /var/lib/tuxee && chmod 0700 /var/lib/tuxee
 
 EXPOSE 1337
-VOLUME ["/var/lib/tuxee", "/root"]
+VOLUME ["/var/lib/tuxee"]
 STOPSIGNAL SIGTERM
 HEALTHCHECK --interval=30s --timeout=5s CMD ["/usr/local/bin/tuxee", "healthcheck", "--config", "/etc/tuxee/config.json"]
 ENTRYPOINT ["/usr/bin/tini", "--", "/opt/tuxee/entrypoint.sh", "/init"]

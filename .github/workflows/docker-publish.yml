@@ -59,6 +59,9 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Set DateVer tag
+        run: echo "DATE_TAG=$(date -u +%Y%m%d)" >> $GITHUB_ENV
+
       - name: Build and push Docker image
         uses: docker/build-push-action@v7
         with:
@@ -70,6 +73,7 @@ jobs:
           cache-to: ${{ matrix.dockerfile.cache && format('type=gha,mode=max,scope=buildx-{0}', matrix.dockerfile.name) || 'type=gha,disabled=true' }}
           tags: |
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ matrix.dockerfile.name }}
+            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ matrix.dockerfile.name }}-${{ env.DATE_TAG }}
             ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ matrix.dockerfile.name }}-${{ github.sha }}
 
   # pwnbox is too heavy for QEMU cross-build inside the 120-min job limit, so it
@@ -160,8 +164,10 @@ jobs:
       - name: Create manifest list and push
         working-directory: /tmp/digests
         run: |
+          DATE_TAG=$(date -u +%Y%m%d)
           docker buildx imagetools create \
             -t ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:pwnbox \
+            -t ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:pwnbox-${DATE_TAG} \
             -t ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:pwnbox-${{ github.sha }} \
             $(printf -- '${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@sha256:%s ' *)
 

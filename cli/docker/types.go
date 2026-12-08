@@ -23,6 +23,7 @@ type PortBinding struct {
 	PublicPort  int    `json:"public_port,omitempty"`
 	Protocol    string `json:"protocol"`
 	HostIP      string `json:"host_ip,omitempty"`
+	URL         string `json:"url,omitempty"`
 }
 
 // Mount describes a bind or volume mount.
@@ -108,7 +109,9 @@ type RunSpec struct {
 	Network   string            `json:"network,omitempty"`
 	Workdir   string            `json:"workdir,omitempty"`
 	Wordlists map[string]string `json:"wordlists,omitempty"` // hostPath -> containerPath
+	Env       []string          `json:"env,omitempty"`       // host env var names to pass through
 	Port      int               `json:"port,omitempty"`
+	BindHost  string            `json:"bind_host,omitempty"`
 	VPN       bool              `json:"vpn"`
 	Detach    bool              `json:"detach"`
 	Remove    bool              `json:"remove"`

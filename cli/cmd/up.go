@@ -30,6 +30,10 @@ func runUp(ctx context.Context, explicitCtx string, args []string) error {
 	rm := fs.Bool("rm", false, "remove container on exit")
 	var wordlists stringSlice
 	fs.Var(&wordlists, "wordlist", "host:container read-only wordlist mount (repeatable)")
+	var envNames stringSlice
+	fs.Var(&envNames, "e", "host env var name to pass through (repeatable)")
+	var envPrefixes stringSlice
+	fs.Var(&envPrefixes, "env-prefix", "pass all host env vars matching prefix, e.g. IZ_ (repeatable)")
 
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -76,6 +80,7 @@ func runUp(ctx context.Context, explicitCtx string, args []string) error {
 		Network:   *netName,
 		Workdir:   *workdir,
 		Wordlists: wlMap,
+		Env:       collectEnvNames(envNames, envPrefixes),
 		Port:      *port,
 		VPN:       *vpn,
 		Detach:    *detach,
@@ -92,4 +97,32 @@ func runUp(ctx context.Context, explicitCtx string, args []string) error {
 		}
 	}
 	return nil
+}
+
+func collectEnvNames(names, prefixes []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, n := range names {
+		n = strings.TrimSpace(n)
+		if n != "" && !seen[n] {
+			seen[n] = true
+			out = append(out, n)
+		}
+	}
+	if len(prefixes) > 0 {
+		for _, kv := range os.Environ() {
+			k, _, ok := strings.Cut(kv, "=")
+			if !ok {
+				continue
+			}
+			for _, p := range prefixes {
+				if strings.HasPrefix(k, p) && !seen[k] {
+					seen[k] = true
+					out = append(out, k)
+					break
+				}
+			}
+		}
+	}
+	return out
 }

@@ -31,6 +31,7 @@ type Server struct {
 	loopback bool
 	mu       sync.RWMutex
 	limiter  *auth.RateLimiter
+	tunnels  *tunnelManager
 	mux      *http.ServeMux
 }
 
@@ -68,6 +69,7 @@ func NewServer(opts ServerOptions) (*Server, error) {
 		opts:     opts,
 		loopback: loopback,
 		limiter:  auth.NewRateLimiter(10, time.Minute),
+		tunnels:  newTunnelManager(),
 		mux:      http.NewServeMux(),
 	}
 	s.registerRoutes()
@@ -80,6 +82,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /{$}", s.serveAsset(sub, "index.html", "text/html; charset=utf-8"))
 	s.mux.HandleFunc("GET /assets/app.css", s.serveAsset(sub, "app.css", "text/css; charset=utf-8"))
 	s.mux.HandleFunc("GET /assets/app.js", s.serveAsset(sub, "app.js", "application/javascript; charset=utf-8"))
+	s.mux.HandleFunc("GET /assets/vendor/xterm.css", s.serveAsset(sub, "vendor/xterm.css", "text/css; charset=utf-8"))
+	s.mux.HandleFunc("GET /assets/vendor/xterm.min.js", s.serveAsset(sub, "vendor/xterm.min.js", "application/javascript; charset=utf-8"))
+	s.mux.HandleFunc("GET /assets/vendor/addon-fit.min.js", s.serveAsset(sub, "vendor/addon-fit.min.js", "application/javascript; charset=utf-8"))
 
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
 	s.mux.HandleFunc("POST /api/login", s.guardCSRF(s.handleLogin))
@@ -93,6 +98,10 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/containers/{id}", s.guard(s.handleInspectContainer))
 	s.mux.HandleFunc("GET /api/containers/{id}/stats", s.guard(s.handleContainerStats))
 	s.mux.HandleFunc("GET /api/containers/{id}/logs", s.guard(s.handleContainerLogs))
+	s.mux.HandleFunc("GET /api/containers/{id}/diff", s.guard(s.handleContainerDiff))
+	s.mux.HandleFunc("GET /api/containers/{id}/term", s.guardSSE(s.handleContainerTerm))
+	s.mux.HandleFunc("GET /api/containers/{id}/export", s.guard(s.handleExportContainer))
+	s.mux.HandleFunc("POST /api/containers/{id}/import", s.guardMutate(10*time.Minute, s.handleImportContainer))
 	s.mux.HandleFunc("POST /api/containers/{id}/start", s.guardMutate(30*time.Second, s.handleStartContainer))
 	s.mux.HandleFunc("POST /api/containers/{id}/stop", s.guardMutate(30*time.Second, s.handleStopContainer))
 	s.mux.HandleFunc("DELETE /api/containers/{id}", s.guardMutate(30*time.Second, s.handleDeleteContainer))
@@ -104,6 +113,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("DELETE /api/networks/{id}", s.guardMutate(30*time.Second, s.handleDeleteNetwork))
 
 	s.mux.HandleFunc("GET /api/images", s.guard(s.handleListImages))
+	s.mux.HandleFunc("GET /api/tunnels", s.guard(s.handleListTunnels))
+	s.mux.HandleFunc("POST /api/tunnels", s.guardMutate(30*time.Second, s.handleCreateTunnel))
+	s.mux.HandleFunc("DELETE /api/tunnels/{id}", s.guardMutate(15*time.Second, s.handleDeleteTunnel))
 	s.mux.HandleFunc("GET /api/events", s.guardSSE(s.handleEvents))
 	s.mux.HandleFunc("GET /api/settings", s.guard(s.handleSettings))
 }
@@ -122,6 +134,7 @@ func (s *Server) serveAsset(sub fs.FS, name, ctype string) http.HandlerFunc {
 
 // ListenAndServe starts the HTTP server until ctx is cancelled.
 func (s *Server) ListenAndServe(ctx context.Context) error {
+	defer s.tunnels.closeAll()
 	ln, err := net.Listen("tcp", s.opts.Bind)
 	if err != nil {
 		return err
@@ -167,7 +180,7 @@ func (s *Server) withSecurityMiddleware(next http.Handler) http.Handler {
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; connect-src 'self' ws: wss:; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'")
 		next.ServeHTTP(w, r)
 	})
 }

@@ -243,33 +243,26 @@ func (c *cliClient) RemoveContainer(ctx context.Context, id string, force bool) 
 }
 
 func (c *cliClient) ListNetworks(ctx context.Context) ([]Network, error) {
-	out, err := c.run(ctx, "network", "ls", "--format", "{{json .}}")
+	out, err := c.run(ctx, "network", "ls", "-q")
 	if err != nil {
 		return nil, err
 	}
-	var list []Network
+	var ids []string
 	sc := bufio.NewScanner(strings.NewReader(string(out)))
 	for sc.Scan() {
-		var row struct {
-			ID       string `json:"ID"`
-			Name     string `json:"Name"`
-			Driver   string `json:"Driver"`
-			Scope    string `json:"Scope"`
-			Internal string `json:"Internal"`
+		id := strings.TrimSpace(sc.Text())
+		if id != "" {
+			ids = append(ids, id)
 		}
-		if json.Unmarshal(sc.Bytes(), &row) != nil {
-			continue
-		}
-		list = append(list, Network{
-			ID:       row.ID,
-			Name:     row.Name,
-			Driver:   row.Driver,
-			Scope:    row.Scope,
-			Internal: row.Internal == "true",
-		})
 	}
-	sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
-	return list, nil
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	inspectOut, err := c.run(ctx, append([]string{"network", "inspect"}, ids...)...)
+	if err != nil {
+		return nil, err
+	}
+	return parseNetworksJSON(inspectOut)
 }
 
 func (c *cliClient) CreateNetwork(ctx context.Context, name, driver, subnet string, internal bool) (Network, error) {

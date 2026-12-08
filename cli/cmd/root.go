@@ -21,6 +21,8 @@ var commands = map[string]handler{
 	"start":   runStart,
 	"stop":    runStop,
 	"rm":      runRm,
+	"export":  runExport,
+	"import":  runImport,
 	"pull":    runPull,
 	"net":     runNet,
 	"ctx":     runCtx,
@@ -119,6 +121,8 @@ Commands:
   sh <container>      Attach interactive shell inside container
   ps, ls              List containers
   start|stop|rm       Manage container lifecycle
+  export <container>  Export container diff (.tar.gz)
+  import <ctr> <file> Import .tar.gz archive into container
   pull [preset|image] Pull image
   net <subcommand>    Live network control (ls, create, connect, disconnect, rm)
   ctx [name]          List or switch Docker context

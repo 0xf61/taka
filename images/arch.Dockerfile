@@ -6,6 +6,7 @@ LABEL org.opencontainers.image.description="Dev container with security research
 
 # Base Requirements for working with lazyvim
 RUN pacman -Syu --noconfirm \
+  asciinema \
   bash \
   curl \
   fd \
