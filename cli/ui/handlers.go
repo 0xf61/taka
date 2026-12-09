@@ -475,6 +475,105 @@ func (s *Server) handleListImages(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handleCheckImages(w http.ResponseWriter, r *http.Request) {
+	client, _, err := s.dockerClient(r)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var req struct {
+		Targets []string `json:"targets"`
+	}
+	if r.Body != nil {
+		_ = decodeJSON(r, &req)
+	}
+	targets := req.Targets
+	if len(targets) == 0 {
+		targets = []string{"pwnbox", "kali", "arch", "alpine"}
+	}
+	imgs, err := client.ListImages(r.Context())
+	if err != nil {
+		writeJSONError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+
+	httpClient := &http.Client{Timeout: 8 * time.Second}
+	results := make([]docker.ImageUpdate, len(targets))
+	sem := make(chan struct{}, 6)
+	var wg sync.WaitGroup
+	for i, target := range targets {
+		wg.Add(1)
+		go func(idx int, tgt string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			results[idx] = docker.CheckImageUpdate(r.Context(), httpClient, imgs, tgt)
+		}(i, target)
+	}
+	wg.Wait()
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"results": results,
+	})
+}
+
+func (s *Server) handleListPulls(w http.ResponseWriter, r *http.Request) {
+	_, dc, err := s.dockerClient(r)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"jobs": s.pulls.list(dc.Name),
+	})
+}
+
+func (s *Server) handlePullImage(w http.ResponseWriter, r *http.Request) {
+	_, dc, err := s.dockerClient(r)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var req struct {
+		Target string `json:"target"`
+	}
+	if err := decodeJSON(r, &req); err != nil || strings.TrimSpace(req.Target) == "" {
+		writeJSONError(w, http.StatusBadRequest, "target is required")
+		return
+	}
+
+	_, ch, unsub, err := s.pulls.startOrAttach(dc, strings.TrimSpace(req.Target))
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	defer unsub()
+
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	w.Header().Set("Cache-Control", "no-cache")
+	flusher, _ := w.(http.Flusher)
+
+	for {
+		select {
+		case <-r.Context().Done():
+			// Client disconnected (e.g. page refresh); background pull keeps running.
+			return
+		case ev, ok := <-ch:
+			if !ok {
+				return
+			}
+			b, _ := json.Marshal(ev)
+			_, _ = w.Write(append(b, '\n'))
+			if flusher != nil {
+				flusher.Flush()
+			}
+			if ev.OK || ev.Error != "" {
+				return
+			}
+		}
+	}
+}
+
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	client, _, err := s.dockerClient(r)
 	if err != nil {

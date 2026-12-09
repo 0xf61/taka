@@ -139,7 +139,7 @@ func buildRunArgs(dc Context, spec RunSpec) ([]string, error) {
 
 func appendRuntimeArgs(args []string, spec RunSpec) ([]string, error) {
 	if spec.Detach {
-		args = append(args, "-d")
+		args = append(args, "-d", "-it")
 	} else {
 		args = append(args, "-it")
 	}
@@ -312,6 +312,94 @@ func PullImage(ctx context.Context, dc Context, target string) error {
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	return cmd.Run()
+}
+
+// PullImageOutput pulls a preset or image reference and returns the resolved ref or a detailed error.
+func PullImageOutput(ctx context.Context, dc Context, target string) (string, error) {
+	imgRef, _, err := ResolveImage(target)
+	if err != nil {
+		return "", err
+	}
+	cmd := dockerCmd(ctx, dc, "pull", imgRef)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		if msg == "" {
+			msg = err.Error()
+		}
+		return "", fmt.Errorf("docker pull %s: %s", imgRef, msg)
+	}
+	return imgRef, nil
+}
+
+// PullImageStream pulls a preset or image reference and streams output lines to onLine.
+func PullImageStream(ctx context.Context, dc Context, target string, onLine func(string)) (string, bool, error) {
+	imgRef, _, err := ResolveImage(target)
+	if err != nil {
+		return "", false, err
+	}
+	cmd := dockerCmd(ctx, dc, "pull", imgRef)
+	pr, pw, pipeErr := os.Pipe()
+	if pipeErr != nil {
+		ref, err := PullImageOutput(ctx, dc, target)
+		return ref, true, err
+	}
+	cmd.Stdout = pw
+	cmd.Stderr = pw
+	if err := cmd.Start(); err != nil {
+		_ = pr.Close()
+		_ = pw.Close()
+		return "", false, fmt.Errorf("docker pull %s: %w", imgRef, err)
+	}
+	_ = pw.Close()
+
+	updated := true
+	var lastLines []string
+	buf := make([]byte, 4096)
+	var cur strings.Builder
+	flushLine := func(s string) {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return
+		}
+		if strings.Contains(s, "Image is up to date") {
+			updated = false
+		}
+		lastLines = append(lastLines, s)
+		if len(lastLines) > 12 {
+			lastLines = lastLines[len(lastLines)-12:]
+		}
+		if onLine != nil {
+			onLine(s)
+		}
+	}
+	for {
+		n, rerr := pr.Read(buf)
+		if n > 0 {
+			for _, b := range buf[:n] {
+				if b == '\n' || b == '\r' {
+					flushLine(cur.String())
+					cur.Reset()
+				} else {
+					cur.WriteByte(b)
+				}
+			}
+		}
+		if rerr != nil {
+			break
+		}
+	}
+	flushLine(cur.String())
+	_ = pr.Close()
+
+	if err := cmd.Wait(); err != nil {
+		msg := strings.Join(lastLines, " | ")
+		if msg == "" {
+			msg = err.Error()
+		}
+		return "", false, fmt.Errorf("docker pull %s: %s", imgRef, msg)
+	}
+	return imgRef, updated, nil
 }
 
 // FindFreePort finds an available local TCP port starting from preferred.

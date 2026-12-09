@@ -557,10 +557,11 @@ func (u *unixClient) ListImages(ctx context.Context) ([]Image, error) {
 		return nil, err
 	}
 	var raw []struct {
-		ID       string   `json:"Id"`
-		RepoTags []string `json:"RepoTags"`
-		Size     int64    `json:"Size"`
-		Created  int64    `json:"Created"`
+		ID          string   `json:"Id"`
+		RepoTags    []string `json:"RepoTags"`
+		RepoDigests []string `json:"RepoDigests"`
+		Size        int64    `json:"Size"`
+		Created     int64    `json:"Created"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return nil, err
@@ -575,11 +576,12 @@ func (u *unixClient) ListImages(ctx context.Context) ([]Image, error) {
 			}
 		}
 		out = append(out, Image{
-			ID:      shortID(img.ID),
-			Tags:    img.RepoTags,
-			Size:    img.Size,
-			Created: img.Created,
-			Preset:  preset,
+			ID:          shortID(img.ID),
+			Tags:        img.RepoTags,
+			RepoDigests: img.RepoDigests,
+			Size:        img.Size,
+			Created:     img.Created,
+			Preset:      preset,
 		})
 	}
 	return out, nil

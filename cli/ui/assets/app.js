@@ -1,6 +1,12 @@
 (() => {
+  const validViews = ['fleet', 'networks', 'images', 'contexts', 'settings'];
+  function viewFromHash() {
+    const h = (location.hash || '').replace(/^#/, '');
+    return validViews.includes(h) ? h : 'fleet';
+  }
+
   const state = {
-    view: 'fleet',
+    view: viewFromHash(),
     ctx: '',
     ctxSeq: 0,
     viewSeq: 0,
@@ -10,6 +16,15 @@
     containers: [],
     networks: [],
     images: [],
+    imageUpdates: {},
+    checkingImages: false,
+    pullingImages: {},
+    streamingPulls: {},
+    pullProgress: null,
+    pullJobs: [],
+    pullPollTimer: null,
+    lastFleetKey: '',
+    lastNetworksKey: '',
     tunnels: [],
     presets: ['pwnbox', 'kali', 'arch', 'alpine'],
     settings: null,
@@ -48,6 +63,8 @@
       if (k === 'class') node.className = v;
       else if (k === 'text') node.textContent = v;
       else if (k.startsWith('on')) node.addEventListener(k.slice(2), v);
+      else if (v === false || v === null || v === undefined) continue;
+      else if (v === true) node.setAttribute(k, '');
       else node.setAttribute(k, v);
     }
     for (const ch of children) {
@@ -102,6 +119,7 @@
   }
 
   async function boot() {
+    applyViewChrome(state.view);
     const health = await fetch('/api/health').then((r) => r.json());
     $('ver-badge').textContent = health.version || 'dev';
     state.authRequired = !!health.auth_required;
@@ -169,14 +187,28 @@
       state.sse = null;
     }
     clearTimeout(state.sseTimer);
+    clearTimeout(state.pullPollTimer);
     state.selectedIdx = 0;
     state.containers = [];
     state.networks = [];
     state.images = [];
+    state.imageUpdates = {};
+    state.pullingImages = {};
+    state.streamingPulls = {};
+    state.pullProgress = null;
+    state.pullJobs = [];
+    state.checkingImages = false;
     state.settings = null;
     closeInspector();
     closeCtxMenu();
     $('view-container').replaceChildren(el('div', { class: 'card muted', text: `Connecting to ${name}…` }));
+    const pill = $('daemon-pill');
+    if (pill) {
+      pill.textContent = `${name || 'context'} · connecting… ▾`;
+      pill.className = 'pill pill-btn';
+    }
+    state.lastFleetKey = '';
+    state.lastNetworksKey = '';
     renderContextPills();
     if (state.view === 'contexts') renderContexts();
     if (name && name !== 'env') {
@@ -236,7 +268,25 @@
     state.sse = src;
   }
 
+  function applyDaemonSettings(s) {
+    const pill = $('daemon-pill');
+    state.settings = s;
+    if (!pill || !s) return;
+    if (s.daemon_ok) {
+      pill.textContent = `${s.context.name} · API ${s.api_version || 'ok'} ▾`;
+      pill.className = 'pill pill-btn ok';
+      if (!state.viewErr) $('banner-err').classList.add('hidden');
+    } else {
+      pill.textContent = `${s.context.name} · offline ▾`;
+      pill.className = 'pill pill-btn err';
+    }
+  }
+
   async function refreshAll() {
+    if (state.view === 'settings') {
+      await refreshCurrentView();
+      return;
+    }
     await Promise.all([refreshCurrentView(), checkDaemon()]);
   }
 
@@ -247,15 +297,7 @@
     try {
       const s = await api(`/api/settings${ctxQuery()}`, { signal });
       if (seq !== state.ctxSeq) return;
-      state.settings = s;
-      if (s.daemon_ok) {
-        pill.textContent = `${s.context.name} · API ${s.api_version || 'ok'} ▾`;
-        pill.className = 'pill pill-btn ok';
-        if (!state.viewErr) $('banner-err').classList.add('hidden');
-      } else {
-        pill.textContent = `${s.context.name} · offline ▾`;
-        pill.className = 'pill pill-btn err';
-      }
+      applyDaemonSettings(s);
     } catch (e) {
       if (seq !== state.ctxSeq || (e && e.name === 'AbortError')) return;
       pill.textContent = `${state.ctx || 'context'} · error ▾`;
@@ -264,6 +306,8 @@
   }
 
   function renderOfflineState(msg) {
+    state.lastFleetKey = '';
+    state.lastNetworksKey = '';
     const ctxButtons = state.contexts.map((c) => el('button', {
       class: `btn sm ${c.name === state.ctx ? 'primary' : ''}`,
       text: `${c.name} (${c.transport})`,
@@ -309,12 +353,19 @@
         state.viewErr = false;
         renderNetworks();
       } else if (view === 'images') {
-        const res = await api(`/api/images${ctxQuery()}`, { signal });
+        const [res, pullsRes] = await Promise.all([
+          api(`/api/images${ctxQuery()}`, { signal }),
+          api(`/api/images/pull${ctxQuery()}`, { signal }).catch(() => null),
+        ]);
         if (stale()) return;
         state.images = (res && res.images) || [];
         state.presets = (res && res.presets) || state.presets;
+        applyPullJobs((pullsRes && pullsRes.jobs) || [], true);
         state.viewErr = false;
         renderImages();
+        if (Object.keys(state.imageUpdates).length === 0 && !state.checkingImages) {
+          checkImageUpdates(null, true);
+        }
       } else if (view === 'contexts') {
         await loadContexts();
         if (stale()) return;
@@ -323,7 +374,7 @@
       } else if (view === 'settings') {
         const res = await api(`/api/settings${ctxQuery()}`, { signal });
         if (stale()) return;
-        state.settings = res;
+        applyDaemonSettings(res);
         state.viewErr = false;
         renderSettings();
       }
@@ -380,6 +431,16 @@
     const prevScroll = preserveScroll ? viewEl.scrollTop : 0;
     const items = filteredItems(state.containers, (c) => `${c.name} ${c.image} ${c.state} ${(c.networks || []).join(' ')}`);
     clampSelection(items.length);
+    const fleetKey = JSON.stringify([
+      state.selectedIdx,
+      state.filter,
+      items.map((c) => [c.id, c.name, c.image, c.state, c.status, c.networks, c.ports]),
+      (state.tunnels || []).filter((t) => t.active).map((t) => [t.id, t.container_id, t.listen_addr, t.target_port]),
+    ]);
+    if (fleetKey === state.lastFleetKey && viewEl.firstChild && (viewEl.firstChild.className === 'table-wrap' || items.length === 0)) {
+      return;
+    }
+    state.lastFleetKey = fleetKey;
     const tbody = el('tbody');
     for (let i = 0; i < items.length; i++) {
       const c = items[i];
@@ -412,7 +473,7 @@
       const metaChips = [...netChips, ...portChips, ...tunChips];
       const acts = el('div', { class: 'actions' }, [
         el('button', { class: 'btn sm', text: 'Info', onclick: (e) => { e.stopPropagation(); openInspector(c); } }),
-        el('button', { class: 'btn sm', text: running ? 'Stop' : 'Start', onclick: (e) => { e.stopPropagation(); toggleContainer(c); } }),
+        el('button', { class: 'btn sm', text: running ? 'Stop' : 'Start', onclick: (e) => { e.stopPropagation(); toggleContainer(c, e.currentTarget); } }),
         el('button', { class: 'btn sm', text: 'Net', onclick: (e) => { e.stopPropagation(); openWireModal(c); } }),
         el('button', { class: 'btn sm danger', text: '✕', onclick: (e) => { e.stopPropagation(); confirmRemove('container', c.id, c.name); } }),
       ]);
@@ -450,8 +511,18 @@
   }
 
   function renderNetworks() {
+    const viewEl = $('view-container');
     const items = filteredItems(state.networks, (n) => `${n.name} ${n.driver} ${n.subnet || ''}`);
     clampSelection(items.length);
+    const netKey = JSON.stringify([
+      state.selectedIdx,
+      state.filter,
+      items.map((n) => [n.id, n.name, n.driver, n.subnet, n.internal, Object.keys(n.containers || {}).sort()]),
+    ]);
+    if (netKey === state.lastNetworksKey && viewEl.firstChild && viewEl.firstChild.className && viewEl.firstChild.className.includes('table-wrap')) {
+      return;
+    }
+    state.lastNetworksKey = netKey;
     const tbody = el('tbody');
     for (let i = 0; i < items.length; i++) {
       const n = items[i];
@@ -459,16 +530,21 @@
       const builtin = isBuiltinNetwork(n);
       const tr = el('tr', {
         class: `row ${i === state.selectedIdx ? 'selected' : ''}`,
-        onclick: () => { state.selectedIdx = i; renderNetworks(); },
+        onclick: () => {
+          state.selectedIdx = i;
+          renderNetworks();
+          openNetworkWireModal(n);
+        },
       }, [
         el('td', {}, [el('strong', { text: n.name })]),
         el('td', { class: 'mono', text: n.driver }),
         el('td', { class: 'mono', text: n.subnet || 'auto' }),
         el('td', { text: n.internal ? 'internal' : 'external' }),
         el('td', { class: 'mono', text: String(count) }),
-        el('td', {}, [el('div', { class: 'actions' }, builtin ? [] : [
-          el('button', { class: 'btn sm danger', text: '✕', onclick: (e) => { e.stopPropagation(); confirmRemove('network', n.id, n.name); } }),
-        ])]),
+        el('td', {}, [el('div', { class: 'actions' }, [
+          el('button', { class: 'btn sm', text: 'Wire', onclick: (e) => { e.stopPropagation(); openNetworkWireModal(n); } }),
+          builtin ? null : el('button', { class: 'btn sm danger', text: '✕', onclick: (e) => { e.stopPropagation(); confirmRemove('network', n.id, n.name); } }),
+        ].filter(Boolean))]),
       ]);
       tbody.appendChild(tr);
     }
@@ -487,32 +563,387 @@
     if (sel) sel.scrollIntoView({ block: 'nearest' });
   }
 
+  function imageUpdateBadge(key) {
+    const upd = state.imageUpdates[key];
+    if (!upd) return null;
+    if (upd.status === 'up_to_date') {
+      return el('span', { class: 'pill ok', style: 'font-size:11px;padding:1px 6px', text: 'Up to date' });
+    }
+    if (upd.status === 'update_available') {
+      return el('span', { class: 'badge', style: 'font-size:11px;padding:2px 6px', text: 'Update available' });
+    }
+    if (upd.status === 'not_pulled') {
+      return el('span', { class: 'mono muted', style: 'font-size:11px', text: 'Not pulled' });
+    }
+    if (upd.status === 'local_only') {
+      return el('span', { class: 'mono muted', style: 'font-size:11px', text: 'Local' });
+    }
+    if (upd.status === 'error') {
+      return el('span', { class: 'pill err', style: 'font-size:11px;padding:1px 6px', title: upd.error || 'Check failed', text: 'Check failed' });
+    }
+    return null;
+  }
+
+  function collectCheckTargets() {
+    const set = new Set();
+    for (const p of state.presets) set.add(`ghcr.io/0xf61/taka:${p}`);
+    for (const img of state.images) {
+      for (const t of (img.tags || [])) {
+        if (t && t !== '<none>' && t !== '<none>:<none>' && !t.endsWith(':<none>') && !t.endsWith(':local')) {
+          set.add(t);
+        }
+      }
+    }
+    return Array.from(set);
+  }
+
+  async function checkImageUpdates(targets, silent = false) {
+    if (state.checkingImages) return;
+    const seq = state.ctxSeq;
+    const signal = state.ctxAbort ? state.ctxAbort.signal : undefined;
+    const list = targets && targets.length ? targets : collectCheckTargets();
+    state.checkingImages = true;
+    if (state.view === 'images') renderImages();
+    try {
+      const res = await api(`/api/images/check${ctxQuery()}`, {
+        method: 'POST',
+        signal,
+        body: { targets: list },
+      });
+      if (seq !== state.ctxSeq) return;
+      const results = (res && res.results) || [];
+      let updates = 0;
+      let errors = 0;
+      for (const r of results) {
+        if (r.image) state.imageUpdates[r.image] = r;
+        if (r.preset) state.imageUpdates[r.preset] = r;
+        if (r.status === 'update_available') updates++;
+        else if (r.status === 'error') errors++;
+      }
+      if (!silent) {
+        if (updates > 0) {
+          toast(`${updates} image update${updates === 1 ? '' : 's'} available`);
+        } else if (errors > 0) {
+          toast(`${errors} image check${errors === 1 ? '' : 's'} failed`);
+        } else {
+          toast('All checked images are up to date');
+        }
+      }
+    } catch (e) {
+      if (seq !== state.ctxSeq || (e && e.name === 'AbortError')) return;
+      if (!silent) toast(e.message);
+    } finally {
+      if (seq === state.ctxSeq) {
+        state.checkingImages = false;
+        if (state.view === 'images') renderImages();
+      }
+    }
+  }
+
+  function applyPullJobs(jobs, skipRefresh = false) {
+    state.pullJobs = Array.isArray(jobs) ? jobs : [];
+    const runningSet = new Set();
+    let activeJob = null;
+    let stateChanged = false;
+    for (const j of state.pullJobs) {
+      if (j.running) {
+        runningSet.add(j.image);
+        if (!activeJob) activeJob = j;
+      } else if (state.pullingImages[j.image] && !state.streamingPulls[j.image]) {
+        delete state.pullingImages[j.image];
+        stateChanged = true;
+        if (j.error) toast(j.error);
+        else toast(j.updated ? `Updated ${j.image}` : `${j.image} is already up to date`);
+        if (!skipRefresh) {
+          refreshCurrentView();
+          checkImageUpdates([j.image], true);
+        }
+      }
+    }
+    for (const k of Object.keys(state.pullingImages)) {
+      if (!runningSet.has(k) && !state.streamingPulls[k]) {
+        delete state.pullingImages[k];
+        stateChanged = true;
+      }
+    }
+    for (const img of runningSet) {
+      if (!state.pullingImages[img]) stateChanged = true;
+      state.pullingImages[img] = true;
+    }
+    if (activeJob && !state.streamingPulls[activeJob.image]) {
+      state.pullProgress = { target: activeJob.image, line: activeJob.line || 'Pulling in background...' };
+    } else if (!activeJob && Object.keys(state.pullingImages).length === 0) {
+      if (state.pullProgress) stateChanged = true;
+      state.pullProgress = null;
+    }
+    clearTimeout(state.pullPollTimer);
+    if (activeJob && !state.streamingPulls[activeJob.image]) {
+      state.pullPollTimer = setTimeout(pollPullJobs, 900);
+    }
+    return stateChanged;
+  }
+
+  async function pollPullJobs() {
+    if (state.view !== 'images') return;
+    const seq = state.ctxSeq;
+    const signal = state.ctxAbort ? state.ctxAbort.signal : undefined;
+    try {
+      const res = await api(`/api/images/pull${ctxQuery()}`, { signal });
+      if (seq !== state.ctxSeq) return;
+      const changed = applyPullJobs((res && res.jobs) || [], false);
+      updatePullProgressBox();
+      if (changed && state.view === 'images') renderImages();
+    } catch (e) {
+      if (seq !== state.ctxSeq || (e && e.name === 'AbortError')) return;
+      if (Object.keys(state.pullingImages).length > 0) {
+        state.pullPollTimer = setTimeout(pollPullJobs, 1500);
+      }
+    }
+  }
+
+  function updatePullProgressBox() {
+    const box = $('pull-progress-box');
+    const p = state.pullProgress;
+    if (!box) return;
+    if (!p) {
+      box.classList.add('hidden');
+      return;
+    }
+    box.classList.remove('hidden');
+    const title = box.querySelector('[data-pull-title]');
+    const line = box.querySelector('[data-pull-line]');
+    if (title) title.textContent = `Pulling ${p.target}...`;
+    if (line) line.textContent = p.line || 'Connecting to Docker daemon...';
+  }
+
+  async function pullImage(target) {
+    if (!target || state.pullingImages[target]) return;
+    const seq = state.ctxSeq;
+    const signal = state.ctxAbort ? state.ctxAbort.signal : undefined;
+    state.pullingImages[target] = true;
+    state.streamingPulls[target] = true;
+    state.pullProgress = { target, line: 'Starting docker pull...' };
+    if (state.view === 'images') renderImages();
+    try {
+      const resp = await fetch(`/api/images/pull${ctxQuery()}`, {
+        method: 'POST',
+        signal,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Taka-Requested-With': '1',
+        },
+        body: JSON.stringify({ target }),
+      });
+      if (!resp.ok) {
+        let msg = `HTTP ${resp.status}`;
+        try {
+          const errJson = await resp.json();
+          if (errJson && errJson.error) msg = errJson.error;
+        } catch (_) {}
+        throw new Error(msg);
+      }
+
+      let pulledRef = target;
+      let updated = false;
+      let gotResult = false;
+      let streamErr = '';
+      if (resp.body && resp.body.getReader) {
+        const reader = resp.body.getReader();
+        const dec = new TextDecoder();
+        let buf = '';
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += dec.decode(value, { stream: true });
+          let idx;
+          while ((idx = buf.indexOf('\n')) >= 0) {
+            const raw = buf.slice(0, idx).trim();
+            buf = buf.slice(idx + 1);
+            if (!raw) continue;
+            try {
+              const ev = JSON.parse(raw);
+              if (seq !== state.ctxSeq) break;
+              if (ev.line) {
+                state.pullProgress = { target, line: ev.line };
+                updatePullProgressBox();
+              }
+              if (ev.error) streamErr = ev.error;
+              if (ev.ok) {
+                gotResult = true;
+                if (ev.image) pulledRef = ev.image;
+                if (typeof ev.updated === 'boolean') updated = ev.updated;
+              }
+            } catch (_) {}
+          }
+        }
+      } else {
+        const res = await resp.json();
+        gotResult = Boolean(res && res.ok);
+        if (res && res.image) pulledRef = res.image;
+        if (res && typeof res.updated === 'boolean') updated = res.updated;
+      }
+      if (seq !== state.ctxSeq) return;
+      if (streamErr) throw new Error(streamErr);
+      if (!gotResult) throw new Error('Pull stream ended unexpectedly');
+
+      toast(updated ? `Updated ${pulledRef}` : `${pulledRef} is already up to date`);
+      await refreshCurrentView();
+      if (seq !== state.ctxSeq) return;
+      const chk = await api(`/api/images/check${ctxQuery()}`, {
+        method: 'POST',
+        signal,
+        body: { targets: [pulledRef] },
+      });
+      if (seq !== state.ctxSeq) return;
+      for (const r of ((chk && chk.results) || [])) {
+        if (r.image) state.imageUpdates[r.image] = r;
+        if (r.preset) state.imageUpdates[r.preset] = r;
+      }
+    } catch (e) {
+      if (seq === state.ctxSeq && !(e && e.name === 'AbortError')) {
+        toast(e.message);
+      }
+    } finally {
+      if (seq === state.ctxSeq) {
+        delete state.pullingImages[target];
+        delete state.streamingPulls[target];
+        if (Object.keys(state.pullingImages).length === 0) {
+          state.pullProgress = null;
+        }
+        if (state.view === 'images') renderImages();
+      }
+    }
+  }
+
+  async function pullAllUpdates() {
+    const seq = state.ctxSeq;
+    const seen = new Set();
+    const targets = [];
+    for (const r of Object.values(state.imageUpdates)) {
+      if (r && r.status === 'update_available' && r.image && !seen.has(r.image)) {
+        seen.add(r.image);
+        targets.push(r.image);
+      }
+    }
+    for (const t of targets) {
+      if (seq !== state.ctxSeq) break;
+      await pullImage(t);
+    }
+  }
+
   function renderImages() {
     clampSelection(state.presets.length);
-    const cards = state.presets.map((p, i) => el('div', {
-      class: `card ${i === state.selectedIdx ? 'selected' : ''}`,
-      style: i === state.selectedIdx ? 'border-color: var(--sea)' : '',
+    const outdatedCount = new Set(
+      Object.values(state.imageUpdates)
+        .filter((r) => r && r.status === 'update_available' && r.image)
+        .map((r) => r.image)
+    ).size;
+    const anyPulling = Object.keys(state.pullingImages).length > 0;
+
+    const toolbar = el('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;flex-wrap:wrap' }, [
+      el('div', { class: 'muted', style: 'font-size:12px', text: 'Check registry digests for preset and tagged images' }),
+      el('div', { style: 'display:flex;gap:8px;align-items:center' }, [
+        outdatedCount > 0 ? el('button', {
+          class: 'btn sm primary',
+          disabled: anyPulling,
+          text: anyPulling ? 'Pulling...' : `Pull updates (${outdatedCount})`,
+          onclick: () => pullAllUpdates(),
+        }) : null,
+        el('button', {
+          class: 'btn sm',
+          disabled: state.checkingImages,
+          text: state.checkingImages ? 'Checking...' : 'Check updates',
+          onclick: () => checkImageUpdates(),
+        }),
+      ].filter(Boolean)),
+    ]);
+
+    const progressBox = el('div', {
+      id: 'pull-progress-box',
+      class: `card${state.pullProgress ? '' : ' hidden'}`,
+      style: 'margin-bottom:10px;border-color:var(--sea);padding:10px 12px',
     }, [
-      el('h3', { text: p }),
-      el('div', { class: 'mono muted', text: `ghcr.io/0xf61/taka:${p}` }),
-      el('div', { style: 'margin-top:8px' }, [
-        el('button', { class: 'btn sm primary', text: `Launch ${p}`, onclick: () => openLaunchModal(p) }),
+      el('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:8px' }, [
+        el('strong', { 'data-pull-title': '', style: 'font-size:12px;color:var(--sea)', text: state.pullProgress ? `Pulling ${state.pullProgress.target}...` : '' }),
+        el('span', { class: 'pill', style: 'font-size:11px;padding:1px 6px', text: 'docker pull' }),
       ]),
-    ]));
+      el('div', { 'data-pull-line': '', class: 'mono muted', style: 'font-size:12px;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis', text: state.pullProgress ? state.pullProgress.line : '' }),
+    ]);
+
+    const cards = state.presets.map((p, i) => {
+      const fullRef = `ghcr.io/0xf61/taka:${p}`;
+      const upd = state.imageUpdates[p] || state.imageUpdates[fullRef];
+      const pulling = Boolean(state.pullingImages[p] || state.pullingImages[fullRef]);
+      const hasUpdate = upd && upd.status === 'update_available';
+      return el('div', {
+        class: `card ${i === state.selectedIdx ? 'selected' : ''}`,
+        style: i === state.selectedIdx ? 'border-color: var(--sea)' : '',
+      }, [
+        el('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:6px' }, [
+          el('h3', { text: p }),
+          imageUpdateBadge(p) || imageUpdateBadge(fullRef),
+        ].filter(Boolean)),
+        el('div', { class: 'mono muted', text: fullRef }),
+        el('div', { style: 'margin-top:8px;display:flex;gap:6px;flex-wrap:wrap' }, [
+          el('button', { class: 'btn sm primary', text: `Launch ${p}`, onclick: () => openLaunchModal(p) }),
+          el('button', {
+            class: `btn sm ${hasUpdate ? '' : 'ghost'}`,
+            style: hasUpdate ? 'border-color:var(--amber);color:var(--amber)' : '',
+            disabled: pulling,
+            text: pulling ? 'Pulling...' : (hasUpdate ? 'Update' : 'Pull'),
+            onclick: () => pullImage(fullRef),
+          }),
+        ]),
+      ]);
+    });
+
     const items = filteredItems(state.images, (img) => `${(img.tags || []).join(' ')} ${img.id}`);
     const tbody = el('tbody');
     for (const img of items) {
+      const tags = (img.tags && img.tags.length) ? img.tags : ['<none>'];
+      const primaryTag = tags.find((t) => t && t !== '<none>' && t !== '<none>:<none>') || '';
+      const isLocalOnly = primaryTag.endsWith(':local');
+      const upd = primaryTag ? state.imageUpdates[primaryTag] : null;
+      const pulling = Boolean(primaryTag && state.pullingImages[primaryTag]);
+      const hasUpdate = upd && upd.status === 'update_available';
+      const statusCell = upd
+        ? imageUpdateBadge(primaryTag)
+        : el('span', { class: 'mono muted', style: 'font-size:11px', text: isLocalOnly ? 'Local' : '—' });
+
+      const actionBtn = primaryTag && !isLocalOnly
+        ? el('button', {
+            class: `btn sm ${hasUpdate ? '' : 'ghost'}`,
+            style: hasUpdate ? 'border-color:var(--amber);color:var(--amber)' : '',
+            disabled: pulling,
+            text: pulling ? 'Pulling...' : (hasUpdate ? 'Update' : 'Pull'),
+            onclick: () => pullImage(primaryTag),
+          })
+        : null;
+
       tbody.appendChild(el('tr', {}, [
-        el('td', { class: 'mono', text: (img.tags || ['<none>']).join(', ') }),
+        el('td', { class: 'mono', text: tags.join(', ') }),
         el('td', { class: 'mono muted', text: img.id }),
         el('td', { class: 'mono', text: fmtBytes(img.size) }),
+        el('td', {}, [statusCell].filter(Boolean)),
+        el('td', { style: 'text-align:right' }, actionBtn ? [actionBtn] : []),
       ]));
     }
     const tbl = el('table', { style: 'margin-top:12px' }, [
-      el('thead', {}, [el('tr', {}, [el('th', { text: 'Tag' }), el('th', { text: 'ID' }), el('th', { text: 'Size' })])]),
+      el('thead', {}, [el('tr', {}, [
+        el('th', { text: 'Tag' }),
+        el('th', { text: 'ID' }),
+        el('th', { text: 'Size' }),
+        el('th', { text: 'Status' }),
+        el('th', { text: '' }),
+      ])]),
       tbody,
     ]);
-    $('view-container').replaceChildren(el('div', { class: 'grid-cards' }, cards), el('div', { class: 'table-wrap compact-mobile' }, [tbl]));
+    $('view-container').replaceChildren(
+      toolbar,
+      progressBox,
+      el('div', { class: 'grid-cards' }, cards),
+      el('div', { class: 'table-wrap compact-mobile' }, [tbl])
+    );
   }
 
   function renderContexts() {
@@ -699,7 +1130,38 @@
             else toast(shCmd);
           },
         }),
-        el('a', { class: 'btn sm', href: exportUrl, text: 'Export Diff (.tar.gz)', title: 'Exports /root, /home, /workspace changes' }),
+        el('button', {
+          type: 'button',
+          class: 'btn sm',
+          text: 'Export Diff (.tar.gz)',
+          title: 'Exports /root, /home, /workspace changes',
+          onclick: async (e) => {
+            const btn = e.currentTarget;
+            btn.disabled = true;
+            btn.textContent = 'Exporting…';
+            try {
+              const resp = await fetch(exportUrl);
+              if (!resp.ok) {
+                const errJson = await resp.json().catch(() => ({}));
+                throw new Error(errJson.error || `HTTP ${resp.status}`);
+              }
+              const blob = await resp.blob();
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement('a');
+              a.href = url;
+              a.download = `${c.name || c.short_id}-diff.tar.gz`;
+              document.body.appendChild(a);
+              a.click();
+              a.remove();
+              URL.revokeObjectURL(url);
+            } catch (err) {
+              toast(err.message || 'Nothing to export');
+            } finally {
+              btn.disabled = false;
+              btn.textContent = 'Export Diff (.tar.gz)';
+            }
+          },
+        }),
         el('button', { class: 'btn sm', text: 'Import (.tar.gz)', onclick: () => importInput.click() }),
         importInput,
       ]),
@@ -801,7 +1263,8 @@
     const tunList = el('div', { class: 'tunnel-list', style: 'display:grid;gap:6px;margin-top:8px' });
     const mappedPorts = (c.ports || []).filter((p) => p.private_port > 0);
     const defaultPort = mappedPorts.length ? String(mappedPorts[0].public_port || mappedPorts[0].private_port) : '1080';
-    const portIn = el('input', { type: 'number', min: '1', max: '65535', value: defaultPort, placeholder: 'Port (e.g. 1080)', style: 'width:110px' });
+    const localIn = el('input', { type: 'number', min: '1', max: '65535', placeholder: 'Local (auto)', style: 'width:110px' });
+    const portIn = el('input', { type: 'number', min: '1', max: '65535', value: defaultPort, placeholder: 'Target (e.g. 1080)', style: 'width:120px' });
     const fwdBtn = el('button', { type: 'button', class: 'btn sm primary', text: 'Forward' });
     const drawTunnels = () => {
       const mine = (state.tunnels || []).filter((t) => t.container_id === c.id && t.active);
@@ -829,14 +1292,18 @@
         }),
       ])));
     };
-    const startForward = async (targetPort) => {
+    const startForward = async (targetPort, localPort) => {
       const p = parseInt(targetPort, 10);
-      if (!p || p < 1 || p > 65535) return toast('Invalid port');
+      if (!p || p < 1 || p > 65535) return toast('Invalid target port');
+      const lp = localPort ? parseInt(localPort, 10) : 0;
+      if (localPort && (!lp || lp < 1 || lp > 65535)) return toast('Invalid local port');
       fwdBtn.disabled = true;
       try {
+        const body = { container_id: c.id, target_port: p };
+        if (lp > 0) body.local_port = lp;
         const tun = await api(`/api/tunnels${ctxQuery()}`, {
           method: 'POST',
-          body: { container_id: c.id, target_port: p },
+          body,
         });
         state.tunnels = [...(state.tunnels || []), tun];
         syncTunnelLists(c.id);
@@ -848,18 +1315,19 @@
         fwdBtn.disabled = false;
       }
     };
-    fwdBtn.addEventListener('click', () => startForward(portIn.value));
-    portIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); startForward(portIn.value); } });
+    fwdBtn.addEventListener('click', () => startForward(portIn.value, localIn.value.trim()));
+    portIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); startForward(portIn.value, localIn.value.trim()); } });
+    localIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); startForward(portIn.value, localIn.value.trim()); } });
     tunList.dataset.containerId = c.id;
     tunList._draw = drawTunnels;
     drawTunnels();
     const quickBtns = mappedPorts.slice(0, 4).map((p) => {
       const lp = p.public_port || p.private_port;
       const lbl = formatPortLabel(lp, p.private_port);
-      return el('button', { type: 'button', class: 'btn sm', text: lbl, onclick: () => { portIn.value = String(lp); startForward(lp); } });
+      return el('button', { type: 'button', class: 'btn sm', text: lbl, onclick: () => { portIn.value = String(lp); startForward(lp, localIn.value.trim()); } });
     });
     if (!mappedPorts.some((p) => (p.public_port || p.private_port) === 1080)) {
-      quickBtns.push(el('button', { type: 'button', class: 'btn sm', text: '1080 (SOCKS)', onclick: () => { portIn.value = '1080'; startForward(1080); } }));
+      quickBtns.push(el('button', { type: 'button', class: 'btn sm', text: '1080 (SOCKS)', onclick: () => { portIn.value = '1080'; startForward(1080, localIn.value.trim()); } }));
     }
     return el('div', { class: 'card' }, [
       el('div', { class: 'row-inline', style: 'justify-content:space-between;margin-bottom:8px' }, [
@@ -867,7 +1335,7 @@
         onDone ? el('button', { type: 'button', class: 'btn sm', text: 'Done', onclick: onDone }) : null,
       ]),
       el('div', { class: 'row-inline', style: 'flex-wrap:wrap;margin-bottom:8px' }, quickBtns),
-      el('div', { class: 'row-inline', style: 'flex-wrap:wrap' }, [portIn, fwdBtn]),
+      el('div', { class: 'row-inline', style: 'flex-wrap:wrap' }, [localIn, portIn, fwdBtn]),
       tunList,
     ]);
   }
@@ -881,9 +1349,13 @@
     return s.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '');
   }
 
-  async function toggleContainer(c) {
+  async function toggleContainer(c, btn) {
+    const action = c.state === 'running' ? 'stop' : 'start';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = action === 'stop' ? 'Stopping…' : 'Starting…';
+    }
     try {
-      const action = c.state === 'running' ? 'stop' : 'start';
       await api(`/api/containers/${encodeURIComponent(c.id)}/${action}${ctxQuery()}`, { method: 'POST' });
       toast(`${c.name}: ${action}ed`);
       await refreshCurrentView();
@@ -893,6 +1365,10 @@
       }
     } catch (e) {
       toast(e.message);
+      if (btn && btn.isConnected) {
+        btn.disabled = false;
+        btn.textContent = c.state === 'running' ? 'Stop' : 'Start';
+      }
     }
   }
 
@@ -912,11 +1388,14 @@
     const vpnCb = el('input', { type: 'checkbox', checked: 'checked' });
     const selectedEnv = state.passthroughEnv || [];
     const envCb = selectedEnv.length ? el('input', { type: 'checkbox', checked: 'checked' }) : null;
+    const errBox = el('div', { class: 'err hidden', style: 'margin-top:8px' });
     const submitBtn = el('button', { type: 'submit', class: 'btn primary', text: 'Launch' });
     const form = el('form', {
       onsubmit: async (e) => {
         e.preventDefault();
+        errBox.classList.add('hidden');
         submitBtn.disabled = true;
+        submitBtn.textContent = 'Launching…';
         try {
           const res = await api(`/api/containers${ctxQuery()}`, {
             method: 'POST',
@@ -933,7 +1412,9 @@
           await refreshCurrentView();
         } catch (err) {
           submitBtn.disabled = false;
-          toast(err.message);
+          submitBtn.textContent = 'Launch';
+          errBox.textContent = err.message;
+          errBox.classList.remove('hidden');
         }
       },
     }, [
@@ -943,6 +1424,7 @@
       el('div', { class: 'field' }, [el('label', { text: 'WORKDIR MOUNT' }), workIn]),
       el('label', { class: 'row-inline' }, [vpnCb, el('span', { text: 'Enable VPN TUN + NET_ADMIN' })]),
       envCb ? el('label', { class: 'row-inline' }, [envCb, el('span', { text: `Pass host env (${selectedEnv.length} selected in Settings)` })]) : null,
+      errBox,
       el('div', { class: 'actions', style: 'margin-top:8px' }, [
         el('button', { type: 'button', class: 'btn', text: 'Cancel', onclick: closeModal }),
         submitBtn,
@@ -955,11 +1437,14 @@
     const nameIn = el('input', { placeholder: 'e.g. lab-internal', required: 'required' });
     const subIn = el('input', { placeholder: 'Subnet e.g. 10.77.0.0/24 (optional)' });
     const intCb = el('input', { type: 'checkbox' });
+    const errBox = el('div', { class: 'err hidden', style: 'margin-top:8px' });
     const submitBtn = el('button', { type: 'submit', class: 'btn primary', text: 'Create' });
     const form = el('form', {
       onsubmit: async (e) => {
         e.preventDefault();
+        errBox.classList.add('hidden');
         submitBtn.disabled = true;
+        submitBtn.textContent = 'Creating…';
         try {
           await api(`/api/networks${ctxQuery()}`, {
             method: 'POST',
@@ -970,7 +1455,9 @@
           await refreshCurrentView();
         } catch (err) {
           submitBtn.disabled = false;
-          toast(err.message);
+          submitBtn.textContent = 'Create';
+          errBox.textContent = err.message;
+          errBox.classList.remove('hidden');
         }
       },
     }, [
@@ -978,12 +1465,68 @@
       el('div', { class: 'field' }, [el('label', { text: 'NAME' }), nameIn]),
       el('div', { class: 'field' }, [el('label', { text: 'SUBNET (CIDR)' }), subIn]),
       el('label', { class: 'row-inline' }, [intCb, el('span', { text: 'Internal only (no outbound)' })]),
+      errBox,
       el('div', { class: 'actions', style: 'margin-top:8px' }, [
         el('button', { type: 'button', class: 'btn', text: 'Cancel', onclick: closeModal }),
         submitBtn,
       ]),
     ]);
     openModal(form, nameIn);
+  }
+
+  async function openNetworkWireModal(n) {
+    const closeBtn = el('button', { class: 'btn', text: 'Close (Esc)', onclick: closeModal });
+    const listBox = el('div', { style: 'max-height:260px;overflow:auto;margin:8px 0' }, [el('div', { class: 'muted', text: 'Loading containers…' })]);
+    openModal(el('div', {}, [
+      el('h2', { text: `Wire Containers · ${n.name}` }),
+      listBox,
+      el('div', { class: 'actions' }, [closeBtn]),
+    ]), closeBtn);
+    try {
+      const containers = await api(`/api/containers${ctxQuery()}`);
+      const attached = new Set(Object.keys(n.containers || {}));
+      const isAttached = (c) => attached.has(c.id) || (c.networks || []).includes(n.name);
+      const renderRows = () => {
+        if (!containers.length) {
+          listBox.replaceChildren(el('div', { class: 'muted', text: 'No containers in this context.' }));
+          return;
+        }
+        listBox.replaceChildren(...containers.map((c) => {
+          const on = isAttached(c);
+          return el('div', { class: 'row-inline', style: 'justify-content:space-between;padding:4px 0;border-bottom:1px solid var(--border)' }, [
+            el('span', { class: 'mono', text: `${c.name || c.short_id} (${c.state})` }),
+            el('button', {
+              class: `btn sm ${on ? 'danger' : 'primary'}`,
+              text: on ? 'Disconnect' : 'Connect',
+              onclick: async (e) => {
+                const btn = e.currentTarget;
+                btn.disabled = true;
+                try {
+                  const op = on ? 'disconnect' : 'connect';
+                  await api(`/api/networks/${encodeURIComponent(n.id)}/${op}${ctxQuery()}`, { method: 'POST', body: { container: c.id } });
+                  if (on) {
+                    attached.delete(c.id);
+                    c.networks = (c.networks || []).filter((x) => x !== n.name);
+                  } else {
+                    attached.add(c.id);
+                    c.networks = [...(c.networks || []), n.name];
+                  }
+                  renderRows();
+                  toast(`${c.name || c.short_id} ${op}ed ${n.name}`);
+                  await refreshCurrentView();
+                } catch (err) {
+                  btn.disabled = false;
+                  toast(err.message);
+                }
+              },
+            }),
+          ]);
+        }));
+      };
+      renderRows();
+    } catch (err) {
+      listBox.replaceChildren(el('div', { class: 'err', text: err.message }));
+    }
   }
 
   async function openWireModal(c) {
@@ -1027,7 +1570,12 @@
   }
 
   function confirmRemove(kind, id, name) {
+    const errBox = el('div', { class: 'err hidden', style: 'margin-top:8px' });
+    const delBtn = el('button', { id: 'confirm-del-btn', class: 'btn danger', text: 'Remove' });
     const go = async () => {
+      errBox.classList.add('hidden');
+      delBtn.disabled = true;
+      delBtn.textContent = 'Removing…';
       try {
         const path = kind === 'container'
           ? `/api/containers/${encodeURIComponent(id)}?force=1${state.ctx ? '&ctx=' + encodeURIComponent(state.ctx) : ''}`
@@ -1037,15 +1585,22 @@
         toast(`Removed ${name}`);
         if (state.inspectedId === id) { $('inspector').classList.add('hidden'); state.inspectedId = ''; }
         await refreshCurrentView();
-      } catch (err) { toast(err.message); }
+      } catch (err) {
+        delBtn.disabled = false;
+        delBtn.textContent = 'Remove';
+        errBox.textContent = err.message;
+        errBox.classList.remove('hidden');
+      }
     };
+    delBtn.addEventListener('click', go);
     const cancelBtn = el('button', { class: 'btn', text: 'Cancel', onclick: closeModal });
     const box = el('div', {}, [
       el('h2', { text: `Remove ${kind}?` }),
       el('p', { class: 'mono', text: name }),
+      errBox,
       el('div', { class: 'actions' }, [
         cancelBtn,
-        el('button', { id: 'confirm-del-btn', class: 'btn danger', text: 'Remove', onclick: go }),
+        delBtn,
       ]),
     ]);
     openModal(box, cancelBtn);
@@ -1223,18 +1778,33 @@
     state.lastFocus = null;
   }
 
+  function applyViewChrome(v) {
+    const titles = { fleet: 'Fleet', networks: 'Networks', images: 'Images', contexts: 'Contexts', settings: 'Settings' };
+    $('view-title').textContent = titles[v] || v;
+    document.querySelectorAll('.nav-item, .mobile-nav-item').forEach((b) => b.classList.toggle('active', b.dataset.view === v));
+  }
+
   function switchView(v) {
     state.view = v;
     state.viewSeq += 1;
     state.viewErr = false;
     state.selectedIdx = 0;
+    state.lastFleetKey = '';
+    state.lastNetworksKey = '';
+    if (location.hash !== `#${v}`) {
+      history.replaceState(null, '', `#${v}`);
+    }
     const titles = { fleet: 'Fleet', networks: 'Networks', images: 'Images', contexts: 'Contexts', settings: 'Settings' };
-    $('view-title').textContent = titles[v] || v;
-    document.querySelectorAll('.nav-item, .mobile-nav-item').forEach((b) => b.classList.toggle('active', b.dataset.view === v));
+    applyViewChrome(v);
     $('view-container').replaceChildren(el('div', { class: 'card muted', text: `Loading ${titles[v] || v}…` }));
     closeCtxMenu();
     refreshCurrentView();
   }
+
+  window.addEventListener('hashchange', () => {
+    const v = viewFromHash();
+    if (v !== state.view) switchView(v);
+  });
 
   function clampSelection(len) {
     if (len <= 0) state.selectedIdx = 0;

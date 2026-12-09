@@ -32,6 +32,7 @@ type Server struct {
 	mu       sync.RWMutex
 	limiter  *auth.RateLimiter
 	tunnels  *tunnelManager
+	pulls    *pullManager
 	mux      *http.ServeMux
 }
 
@@ -70,6 +71,7 @@ func NewServer(opts ServerOptions) (*Server, error) {
 		loopback: loopback,
 		limiter:  auth.NewRateLimiter(10, time.Minute),
 		tunnels:  newTunnelManager(),
+		pulls:    newPullManager(),
 		mux:      http.NewServeMux(),
 	}
 	s.registerRoutes()
@@ -113,6 +115,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("DELETE /api/networks/{id}", s.guardMutate(30*time.Second, s.handleDeleteNetwork))
 
 	s.mux.HandleFunc("GET /api/images", s.guard(s.handleListImages))
+	s.mux.HandleFunc("POST /api/images/check", s.guardMutate(30*time.Second, s.handleCheckImages))
+	s.mux.HandleFunc("GET /api/images/pull", s.guard(s.handleListPulls))
+	s.mux.HandleFunc("POST /api/images/pull", s.guardMutate(30*time.Minute, s.handlePullImage))
 	s.mux.HandleFunc("GET /api/tunnels", s.guard(s.handleListTunnels))
 	s.mux.HandleFunc("POST /api/tunnels", s.guardMutate(30*time.Second, s.handleCreateTunnel))
 	s.mux.HandleFunc("DELETE /api/tunnels/{id}", s.guardMutate(15*time.Second, s.handleDeleteTunnel))

@@ -333,7 +333,7 @@ func (c *cliClient) RemoveNetwork(ctx context.Context, networkID string) error {
 }
 
 func (c *cliClient) ListImages(ctx context.Context) ([]Image, error) {
-	out, err := c.run(ctx, "images", "--format", "{{json .}}")
+	out, err := c.run(ctx, "images", "--digests", "--format", "{{json .}}")
 	if err != nil {
 		return nil, err
 	}
@@ -344,20 +344,32 @@ func (c *cliClient) ListImages(ctx context.Context) ([]Image, error) {
 			ID         string `json:"ID"`
 			Repository string `json:"Repository"`
 			Tag        string `json:"Tag"`
+			Digest     string `json:"Digest"`
 			Size       string `json:"Size"`
 		}
 		if json.Unmarshal(sc.Bytes(), &row) != nil {
 			continue
 		}
-		ref := row.Repository + ":" + row.Tag
+		var tags []string
+		preset := ""
+		if row.Repository != "" && row.Repository != "<none>" && row.Tag != "" && row.Tag != "<none>" {
+			ref := row.Repository + ":" + row.Tag
+			tags = []string{ref}
+			preset = PresetFromImage(ref)
+		}
+		var digests []string
+		if row.Digest != "" && row.Digest != "<none>" && row.Repository != "" && row.Repository != "<none>" {
+			digests = []string{row.Repository + "@" + row.Digest}
+		}
 		list = append(list, Image{
-			ID:     row.ID,
-			Tags:   []string{ref},
-			Size:   int64(parseHumanBytes(row.Size)),
-			Preset: PresetFromImage(ref),
+			ID:          row.ID,
+			Tags:        tags,
+			RepoDigests: digests,
+			Size:        int64(parseHumanBytes(row.Size)),
+			Preset:      preset,
 		})
 	}
-	return list, nil
+	return list, sc.Err()
 }
 
 func (c *cliClient) Events(ctx context.Context) (<-chan Event, <-chan error) {

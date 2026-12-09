@@ -85,11 +85,12 @@ type Network struct {
 
 // Image represents a normalized local Docker image.
 type Image struct {
-	ID      string   `json:"id"`
-	Tags    []string `json:"tags"`
-	Size    int64    `json:"size"`
-	Created int64    `json:"created"`
-	Preset  string   `json:"preset,omitempty"`
+	ID          string   `json:"id"`
+	Tags        []string `json:"tags"`
+	RepoDigests []string `json:"repo_digests,omitempty"`
+	Size        int64    `json:"size"`
+	Created     int64    `json:"created"`
+	Preset      string   `json:"preset,omitempty"`
 }
 
 // Event represents a normalized Docker daemon event.
