@@ -29,16 +29,11 @@ RUN set -e; \
     for pkg in \
       github.com/bitquark/shortscan/cmd/shortscan@v0.9.2 \
       github.com/ropnop/kerbrute@latest \
-      github.com/tomnomnom/waybackurls@latest \
-      github.com/tomnomnom/httprobe@latest \
-      github.com/tomnomnom/assetfinder@latest \
       github.com/tomnomnom/meg@latest \
       github.com/tomnomnom/qsreplace@latest \
       github.com/tomnomnom/gf@latest \
-      github.com/lc/gau/v2/cmd/gau@latest \
-      github.com/rix4uni/unew@latest \
-      github.com/gcla/termshark/v2/cmd/termshark@latest; do \
-      go install "$pkg" & \
+      github.com/rix4uni/unew@latest; do \
+      go install -ldflags="-s -w" "$pkg" & \
       pids="$pids $!"; \
     done; \
     for pid in $pids; do wait "$pid"; done; \
@@ -98,6 +93,7 @@ RUN apt-get update && \
     adb \
     apktool \
     aria2 \
+    bat \
     bettercap \
     bloodyad \
     btop \
@@ -110,6 +106,7 @@ RUN apt-get update && \
     default-jre \
     enum4linux-ng \
     evil-winrm \
+    eza \
     fastfetch \
     fd-find \
     feroxbuster \
@@ -124,9 +121,7 @@ RUN apt-get update && \
     iptables \
     iputils-ping \
     jq \
-    lazygit \
     ligolo-ng \
-    lsd \
     libjpeg62-turbo \
     libnettle8t64 \
     libpam-modules \
@@ -146,12 +141,14 @@ RUN apt-get update && \
     openresolv \
     openvpn \
     proxychains4 \
+    procs \
     python3 \
     python3-argcomplete \
     radare2 \
     responder \
     ripgrep \
     rlwrap \
+    rustscan \
     smbclient \
     sqlmap \
     sudo \
@@ -161,6 +158,7 @@ RUN apt-get update && \
     tshark \
     x11-xkb-utils \
     xkb-data \
+    xh \
     xterm \
     unzip \
     wget \
@@ -214,15 +212,10 @@ RUN git clone --filter=blob:none --no-checkout --depth 1 https://github.com/dani
 # Must come after useradd or --chown=pwnbox can't resolve and .local ends up root-owned.
 COPY --from=tools /root/go/bin/shortscan /usr/local/bin/shortscan
 COPY --from=tools /root/go/bin/kerbrute /usr/local/bin/kerbrute
-COPY --from=tools /root/go/bin/waybackurls /usr/local/bin/waybackurls
-COPY --from=tools /root/go/bin/httprobe /usr/local/bin/httprobe
-COPY --from=tools /root/go/bin/assetfinder /usr/local/bin/assetfinder
 COPY --from=tools /root/go/bin/meg /usr/local/bin/meg
 COPY --from=tools /root/go/bin/qsreplace /usr/local/bin/qsreplace
 COPY --from=tools /root/go/bin/gf /usr/local/bin/gf
-COPY --from=tools /root/go/bin/gau /usr/local/bin/gau
 COPY --from=tools /root/go/bin/unew /usr/local/bin/unew
-COPY --from=tools /root/go/bin/termshark /usr/local/bin/termshark
 COPY --from=tools --chown=pwnbox:pwnbox /home/pwnbox/.local /home/pwnbox/.local
 
 # Prebuilt release binary so main.version is embedded via ldflags (CalVer tags
@@ -245,7 +238,31 @@ RUN if [ "$TARGETARCH" = "amd64" ]; then \
       apt-get clean && rm -rf /var/lib/apt/lists/*; \
     fi
 
-RUN echo "fish_add_path -g /home/pwnbox/.local/bin" >> /etc/fish/config.fish
+RUN set -eu; \
+    ln -sf /usr/bin/fdfind /usr/local/bin/fd; \
+    ln -sf /usr/bin/batcat /usr/local/bin/bat; \
+    RUST_ARCH=$([ "$TARGETARCH" = "arm64" ] && echo "aarch64" || echo "x86_64"); \
+    TS_ARCH=$([ "$TARGETARCH" = "arm64" ] && echo "arm64" || echo "x64"); \
+    latest_tag() { curl -fsSI "https://github.com/$1/releases/latest" | tr -d '\r' | awk -F/ 'tolower($0) ~ /^location:/ {print $NF}'; }; \
+    curl -fsSL "https://github.com/gitui-org/gitui/releases/latest/download/gitui-linux-${RUST_ARCH}.tar.gz" | \
+      tar -xz -C /usr/local/bin ./gitui; \
+    DALFOX_TAG=$(latest_tag hahwul/dalfox); \
+    curl -fsSL "https://github.com/hahwul/dalfox/releases/download/${DALFOX_TAG}/dalfox-${DALFOX_TAG}-linux-${RUST_ARCH}-musl.tar.gz" | \
+      tar -xz -C /usr/local/bin --strip-components=1 "dalfox-${DALFOX_TAG}-linux-${RUST_ARCH}-musl/dalfox"; \
+    GAU_VER=$(latest_tag lc/gau | sed 's/^v//'); \
+    curl -fsSL "https://github.com/lc/gau/releases/download/v${GAU_VER}/gau_${GAU_VER}_linux_${TARGETARCH}.tar.gz" | \
+      tar -xz -C /usr/local/bin gau; \
+    TS_VER=$(latest_tag gcla/termshark | sed 's/^v//'); \
+    curl -fsSL "https://github.com/gcla/termshark/releases/download/v${TS_VER}/termshark_${TS_VER}_linux_${TS_ARCH}.tar.gz" | \
+      tar -xz -C /usr/local/bin --strip-components=1 "termshark_${TS_VER}_linux_${TS_ARCH}/termshark"; \
+    chmod 0755 /usr/local/bin/gitui /usr/local/bin/dalfox /usr/local/bin/gau /usr/local/bin/termshark
+
+RUN { \
+      echo "fish_add_path -g /home/pwnbox/.local/bin"; \
+      echo "alias ls='eza --icons --group-directories-first'"; \
+      echo "alias ll='eza -la --git --icons --group-directories-first'"; \
+      echo "alias lt='eza --tree --level=2 --icons'"; \
+    } >> /etc/fish/config.fish
 ENV PATH="/home/pwnbox/.local/bin:${PATH}"
 
 # Fish tab-completion for nxc. Bakes argcomplete's wrapper into the pwnbox
